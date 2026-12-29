@@ -1,0 +1,4 @@
+The ECO opening files (a.tsv through e.tsv) are from lichess-org/chess-openings:
+https://github.com/lichess-org/chess-openings
+
+Licensed under CC0 1.0 Universal (Public Domain Dedication).

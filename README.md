@@ -98,6 +98,25 @@ TotoFish/
 │   ├── tsconfig.json                   # Plus tsconfig.app.json and tsconfig.node.json
 │   └── vite.config.ts                  # Dev proxy (/api -> 127.0.0.1:8000) and production build config
 │
+├── desktop/                            # Native Rust desktop app (eframe / egui, zero WebView)
+│   ├── assets/
+│   │   ├── openings/                   # Embedded Lichess CC0 ECO tables (a.tsv through e.tsv)
+│   │   └── pieces/                     # Embedded SVG piece set rasterized via resvg
+│   ├── src/
+│   │   ├── analysis/                   # Scoring, openings, explainer, LLM, reviewer, explorer, repertoire, drills, diagnostics
+│   │   ├── db/store.rs                 # Shared 11-table SQLite schema compatible with backend/
+│   │   ├── engine/                     # Stockfish auto-downloader/verifier and warm multi-worker UCI pool
+│   │   ├── importers/                  # PGN parser (%clk + think-time), Chess.com PubAPI, Lichess NDJSON
+│   │   ├── ui/                         # eframe shell, painted board, EvalBar, charts, modals, and 4 views
+│   │   ├── audio.rs                    # Pure-Rust WAV sound synthesizer (no ALSA dev dep)
+│   │   ├── chess_util.rs               # shakmaty helpers, legal moves, SAN/PV, formatting
+│   │   ├── config.rs                   # OS data dirs, EngineSettings, ReviewMode presets, BoardTheme
+│   │   ├── lib.rs                      # Library crate exposing core and UI modules
+│   │   ├── main.rs                     # Native desktop binary entrypoint
+│   │   └── models.rs                   # Serde models matching SQLite and review payloads
+│   ├── tests/core_tests.rs             # Offline unit, SQLite compat, and live Stockfish tests
+│   └── Cargo.toml
+│
 ├── scripts/
 │   ├── setup.ps1                       # Windows PowerShell bootstrap (venv, frontend build, Stockfish install)
 │   └── run.ps1                         # Windows PowerShell launcher for `totofish serve`
@@ -119,7 +138,7 @@ TotoFish/
 │
 ├── .github/
 │   └── workflows/
-│       └── ci.yml                      # CI matrix: backend (ubuntu-latest, windows-latest) + frontend build
+│       └── ci.yml                      # CI matrix: backend (ubuntu/windows), frontend build, desktop (ubuntu/windows)
 │
 ├── .gitignore
 ├── LICENSE                             # GPL-3.0-or-later
@@ -261,6 +280,25 @@ totofish serve --no-browser
 cd frontend
 npm run dev
 ```
+
+## Native Rust Desktop App (`desktop/`)
+
+A standalone native desktop binary built with `eframe` / `egui` (`glow` + `persistence`) lives under `desktop/`. It embeds the ECO opening tables and SVG chess pieces, reuses the exact same 11-table SQLite database (`totofish.db`), and has no WebView, Electron, or Tauri dependency.
+
+Build and run from the repository root:
+
+```bash
+cargo build --release --manifest-path desktop/Cargo.toml
+cargo run --release --manifest-path desktop/Cargo.toml
+```
+
+Run the Rust tests (including live Stockfish checks when a Stockfish binary is present):
+
+```bash
+cargo test --manifest-path desktop/Cargo.toml
+```
+
+On Linux, building requires `pkg-config`, `libssl-dev`, `libgl1-mesa-dev`, `libx11-dev`, `libxcb1-dev`, `libxkbcommon-dev`, and `libwayland-dev`. On Windows, no extra system libraries are needed.
 
 ## Configuration
 

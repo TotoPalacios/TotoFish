@@ -41,3 +41,30 @@ jobs:
         run: |
           npm ci
           npm run build
+
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux GUI and TLS dev libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libssl-dev libgl1-mesa-dev \
+            libx11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev
+      - name: Test native desktop crate
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: cargo test --manifest-path desktop/Cargo.toml
+      - name: Build native desktop release binary
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: cargo build --release --manifest-path desktop/Cargo.toml
+
