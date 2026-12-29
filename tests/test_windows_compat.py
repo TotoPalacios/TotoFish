@@ -1,3 +1,5 @@
+import os
+import subprocess
 import zipfile
 from pathlib import Path
 
@@ -56,3 +58,36 @@ def test_windows_custom_uci_command_preserves_backslashes() -> None:
         r"C:\Program Files\lc0\lc0.exe",
         r"--weights=C:\models\maia-1500.pb.gz",
     ]
+
+
+def test_powershell_scripts_parse() -> None:
+    scripts_dir = Path(__file__).resolve().parents[1] / "scripts"
+    scripts = [scripts_dir / "setup.ps1", scripts_dir / "run.ps1"]
+    for script in scripts:
+        assert script.is_file(), f"missing script: {script}"
+        text = script.read_text(encoding="utf-8")
+        assert "\u2014" not in text and "\u2013" not in text
+        # keep scripts compatible with Windows PowerShell 5.1
+        assert "??" not in text
+
+    if os.name == "nt":
+        ps_cmd = "; ".join(
+            [
+                "$ErrorActionPreference = 'Stop'",
+                "$failed = $false",
+                *(
+                    f"$tokens = $null; $errors = $null; "
+                    f"[void][System.Management.Automation.Language.Parser]::ParseFile('{str(s).replace(chr(39), chr(39)*2)}', [ref]$tokens, [ref]$errors); "
+                    f"if ($errors.Count -gt 0) {{ $errors | ForEach-Object {{ Write-Error $_.Message }}; $failed = $true }}"
+                    for s in scripts
+                ),
+                "if ($failed) { exit 1 }",
+            ]
+        )
+        proc = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, f"PowerShell parse error: {proc.stdout}\n{proc.stderr}"

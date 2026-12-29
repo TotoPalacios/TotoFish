@@ -211,6 +211,8 @@ cd TotoFish
 .\scripts\run.ps1
 ```
 
+If Python 3.11+ or Node.js 20+ is missing (or `python` triggers the Microsoft Store alias), install them with `winget install Python.Python.3.12` and `winget install OpenJS.NodeJS.LTS`, reopen PowerShell, and re-run `.\scripts\setup.ps1` (or pass `-Python "C:\path\to\python.exe"`).
+
 Or run the steps manually:
 
 ```powershell
