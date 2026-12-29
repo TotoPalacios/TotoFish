@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import shlex
 import threading
 import time
 from dataclasses import dataclass, field
@@ -11,6 +13,23 @@ import chess.engine
 
 from totofish.config import EngineSettings
 from totofish.engine.installer import detect_stockfish
+
+
+def split_engine_cmd(cmd: str, is_windows: bool | None = None) -> list[str]:
+    """Parse a custom UCI command safely on both POSIX and Windows."""
+    win = (os.name == "nt") if is_windows is None else is_windows
+    raw = shlex.split(cmd.strip(), posix=not win)
+    cleaned: list[str] = []
+    for token in raw:
+        if len(token) >= 2 and token[0] == token[-1] and token[0] in ('"', "'"):
+            token = token[1:-1]
+        elif win and "=" in token:
+            key, val = token.split("=", 1)
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+                token = f"{key}={val[1:-1]}"
+        if token:
+            cleaned.append(token)
+    return cleaned
 
 
 @dataclass(frozen=True)
@@ -105,15 +124,18 @@ def _info_to_line(board: chess.Board, info: dict[str, Any], rank: int) -> Engine
 
 
 class StockfishService:
-    """Thread-safe UCI wrapper keeping separate engines for game review and live deep dive."""
+    """Thread-safe UCI wrapper keeping separate engines for review, deep dive, and sparring."""
 
     def __init__(self, settings: EngineSettings, bin_dir: Path) -> None:
         self._settings = settings
         self._bin_dir = bin_dir
         self._review_lock = threading.Lock()
         self._deep_lock = threading.Lock()
+        self._sparring_lock = threading.Lock()
         self._review_engine: chess.engine.SimpleEngine | None = None
         self._deep_engine: chess.engine.SimpleEngine | None = None
+        self._sparring_engine: chess.engine.SimpleEngine | None = None
+        self._sparring_cmd_key: str = ""
         self._engine_name: str = ""
         self._binary_path: Path | None = detect_stockfish(settings.stockfish_path, bin_dir)
 
@@ -163,8 +185,33 @@ class StockfishService:
             self._deep_engine = self._spawn()
         return self._deep_engine
 
+    def _get_sparring_engine(self, custom_cmd: str | None) -> chess.engine.SimpleEngine:
+        cmd_key = (custom_cmd or "").strip()
+        if self._sparring_engine is not None and self._sparring_cmd_key != cmd_key:
+            try:
+                self._sparring_engine.quit()
+            except Exception:
+                pass
+            self._sparring_engine = None
+
+        if self._sparring_engine is None:
+            if cmd_key:
+                argv = split_engine_cmd(cmd_key)
+                if not argv:
+                    raise RuntimeError("Custom sparring engine command is empty.")
+                self._sparring_engine = chess.engine.SimpleEngine.popen_uci(argv)
+            else:
+                # keep sparring on its own instance so UCI_LimitStrength never affects reviews
+                self._sparring_engine = self._spawn()
+            self._sparring_cmd_key = cmd_key
+        return self._sparring_engine
+
     def close(self) -> None:
-        for lock, attr in ((self._review_lock, "_review_engine"), (self._deep_lock, "_deep_engine")):
+        for lock, attr in (
+            (self._review_lock, "_review_engine"),
+            (self._deep_lock, "_deep_engine"),
+            (self._sparring_lock, "_sparring_engine"),
+        ):
             with lock:
                 engine = getattr(self, attr)
                 if engine is not None:
@@ -173,6 +220,7 @@ class StockfishService:
                     except Exception:
                         pass
                     setattr(self, attr, None)
+        self._sparring_cmd_key = ""
 
     def analyze_position(self, fen: str, depth: int, multipv: int = 2) -> list[EngineLine]:
         board = chess.Board(fen)
@@ -187,6 +235,80 @@ class StockfishService:
             raw = engine.analyse(board, chess.engine.Limit(depth=depth), multipv=effective_mpv)
             infos = raw if isinstance(raw, list) else [raw]
             return [_info_to_line(board, info, idx + 1) for idx, info in enumerate(infos)]
+
+    def play_sparring_move(
+        self,
+        fen: str,
+        elo: int = 1600,
+        full_strength: bool = False,
+        movetime_ms: int = 350,
+        custom_engine_cmd: str | None = None,
+    ) -> dict[str, Any]:
+        board = chess.Board(fen)
+        if board.is_game_over():
+            cp, mate = terminal_score(board)
+            outcome = board.outcome()
+            return {
+                "uci": None,
+                "san": None,
+                "fen_after": board.fen(),
+                "game_over": True,
+                "outcome": outcome.termination.name if outcome else None,
+                "winner": "white" if outcome and outcome.winner is True else ("black" if outcome and outcome.winner is False else "draw"),
+                "eval_cp": cp,
+                "eval_mate": mate,
+                "engine_name": self.engine_name,
+            }
+
+        clamped_elo = max(1320, min(3190, int(elo)))
+        with self._sparring_lock:
+            engine = self._get_sparring_engine(custom_engine_cmd)
+            if not custom_engine_cmd:
+                cfg: dict[str, Any] = {}
+                if "UCI_LimitStrength" in engine.options:
+                    cfg["UCI_LimitStrength"] = not full_strength
+                if not full_strength and "UCI_Elo" in engine.options:
+                    cfg["UCI_Elo"] = clamped_elo
+                if cfg:
+                    engine.configure(cfg)
+            limit = chess.engine.Limit(time=max(0.08, movetime_ms / 1000.0))
+            played = engine.play(board, limit)
+            move = played.move
+            if move is None or move not in board.legal_moves:
+                raise RuntimeError("Sparring engine did not return a legal move.")
+            san = board.san(move)
+            board.push(move)
+            engine_label = engine.id.get("name", "Stockfish")
+
+        # evaluate the resulting board at full strength on the review engine for an honest eval bar
+        eval_cp: int | None = None
+        eval_mate: int | None = None
+        if board.is_game_over():
+            eval_cp, eval_mate = terminal_score(board)
+        else:
+            try:
+                lines = self.analyze_position(board.fen(), depth=10, multipv=1)
+                if lines:
+                    eval_cp, eval_mate = lines[0].cp, lines[0].mate
+            except Exception:
+                pass
+
+        outcome = board.outcome() if board.is_game_over() else None
+        winner = None
+        if outcome is not None:
+            winner = "white" if outcome.winner is True else ("black" if outcome.winner is False else "draw")
+
+        return {
+            "uci": move.uci(),
+            "san": san,
+            "fen_after": board.fen(),
+            "game_over": board.is_game_over(),
+            "outcome": outcome.termination.name if outcome else None,
+            "winner": winner,
+            "eval_cp": eval_cp,
+            "eval_mate": eval_mate,
+            "engine_name": engine_label,
+        }
 
     def stream_deep_dive(
         self,

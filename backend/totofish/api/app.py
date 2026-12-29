@@ -16,7 +16,11 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from totofish import __version__
+from totofish.analysis.batch import BatchReviewManager
+from totofish.analysis.diagnostics import compute_diagnostics
+from totofish.analysis.drills import compute_sm2, extract_drills_from_review
 from totofish.analysis.explainer import RuleBasedExplainer
+from totofish.analysis.llm_explainer import LlmMoveNarrator, check_llm_connection
 from totofish.analysis.openings import OpeningBook
 from totofish.analysis.reviewer import deep_review_key_moments, review_game
 from totofish.config import AppPaths, EngineSettings
@@ -40,6 +44,14 @@ class SettingsUpdate(BaseModel):
     syzygy_path: str | None = None
     default_chesscom_user: str | None = None
     default_lichess_user: str | None = None
+    llm_enabled: bool | None = None
+    llm_provider: str | None = None
+    llm_base_url: str | None = None
+    llm_model: str | None = None
+    llm_api_key: str | None = None
+    llm_auto_key_moments: bool | None = None
+    sparring_elo: int | None = Field(default=None, ge=1320, le=3190)
+    sparring_engine_cmd: str | None = None
 
 
 class PgnImportRequest(BaseModel):
@@ -67,13 +79,64 @@ class DeepReviewRequest(BaseModel):
     max_positions: int = Field(default=10, ge=1, le=25)
 
 
+class BatchReviewStartRequest(BaseModel):
+    depth: int | None = Field(default=None, ge=6, le=36)
+    limit: int = Field(default=50, ge=1, le=500)
+    source: str | None = None
+    player: str | None = None
+    auto_drills: bool = True
+
+
+class DrillGenerateRequest(BaseModel):
+    player: str | None = None
+    min_pv_gap_win: float = Field(default=8.0, ge=3.0, le=60.0)
+
+
+class DrillAttemptRequest(BaseModel):
+    solved: bool
+    elapsed_ms: int = Field(default=0, ge=0, le=3_600_000)
+    mode: str = "srs"
+    cycle_id: int | None = None
+
+
+class WoodpeckerCreateRequest(BaseModel):
+    name: str = "Woodpecker Set"
+    size: int = Field(default=20, ge=1, le=200)
+    player: str | None = None
+    drill_ids: list[int] | None = None
+
+
+class SparringMoveRequest(BaseModel):
+    fen: str
+    elo: int | None = Field(default=None, ge=1320, le=3190)
+    full_strength: bool = False
+    movetime_ms: int = Field(default=350, ge=100, le=3000)
+    use_custom_engine: bool = False
+
+
+class LlmTestRequest(BaseModel):
+    llm_provider: str | None = None
+    llm_base_url: str | None = None
+    llm_model: str | None = None
+    llm_api_key: str | None = None
+
+
 def _sse(event: str, payload: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(payload)}\n\n"
 
 
 def _load_engine_settings(store: Store) -> EngineSettings:
-    raw = store.get_settings()
-    return EngineSettings.from_dict(raw)
+    return EngineSettings.from_dict(store.get_settings())
+
+
+def _public_settings(raw: dict[str, Any]) -> dict[str, Any]:
+    current = EngineSettings.from_dict(raw)
+    data = current.to_dict()
+    has_key = bool(data.pop("llm_api_key", None))
+    data["llm_api_key_set"] = has_key
+    data["default_chesscom_user"] = raw.get("default_chesscom_user", "palaci0s")
+    data["default_lichess_user"] = raw.get("default_lichess_user", "")
+    return data
 
 
 def _engine_status(engine: StockfishService, settings: EngineSettings, bin_dir: Path) -> dict[str, Any]:
@@ -116,6 +179,7 @@ def create_app(
     engine = StockfishService(settings, app_paths.bin_dir)
     explainer = RuleBasedExplainer()
     openings = OpeningBook.default()
+    batch = BatchReviewManager(store, engine, openings, explainer)
     dist_dir = frontend_dist if frontend_dist is not None else DEFAULT_FRONTEND_DIST
 
     @asynccontextmanager
@@ -123,6 +187,7 @@ def create_app(
         try:
             yield
         finally:
+            batch.cancel()
             engine.close()
             store.close()
 
@@ -139,6 +204,16 @@ def create_app(
         allow_headers=["*"],
     )
 
+    def _auto_extract_drills(game: dict[str, Any], saved_review: dict[str, Any] | None) -> int:
+        if not saved_review:
+            return 0
+        count = 0
+        for d in extract_drills_from_review(game, saved_review):
+            _, created = store.upsert_drill(d)
+            if created:
+                count += 1
+        return count
+
     @app.get("/api/health")
     async def health() -> dict[str, Any]:
         current = _load_engine_settings(store)
@@ -154,29 +229,40 @@ def create_app(
 
     @app.get("/api/settings")
     async def get_settings() -> dict[str, Any]:
-        raw = store.get_settings()
-        current = EngineSettings.from_dict(raw)
-        data = current.to_dict()
-        data["default_chesscom_user"] = raw.get("default_chesscom_user", "palaci0s")
-        data["default_lichess_user"] = raw.get("default_lichess_user", "")
-        return data
+        return _public_settings(store.get_settings())
 
     @app.put("/api/settings")
     async def put_settings(body: SettingsUpdate) -> dict[str, Any]:
         raw = store.get_settings()
         updates = body.model_dump(exclude_unset=True)
         merged = {**raw, **updates}
-        # allow clearing optional paths via empty string
-        for key in ("stockfish_path", "syzygy_path"):
+        # allow clearing optional paths via empty string while preserving saved key when omitted
+        for key in ("stockfish_path", "syzygy_path", "sparring_engine_cmd"):
             if key in updates and not updates[key]:
                 merged[key] = None
+        if "llm_api_key" in updates and updates["llm_api_key"] == "":
+            merged["llm_api_key"] = None
         new_engine_settings = EngineSettings.from_dict(merged)
         persist = new_engine_settings.to_dict()
         persist["default_chesscom_user"] = merged.get("default_chesscom_user", "palaci0s")
         persist["default_lichess_user"] = merged.get("default_lichess_user", "")
         store.update_settings(persist)
         await asyncio.to_thread(engine.reconfigure, new_engine_settings)
-        return persist
+        return _public_settings(persist)
+
+    @app.post("/api/settings/test-llm")
+    async def api_test_llm(body: LlmTestRequest | None = None) -> dict[str, Any]:
+        raw = store.get_settings()
+        if body:
+            overrides = body.model_dump(exclude_unset=True, exclude_none=True)
+            if overrides.get("llm_api_key") == "":
+                overrides.pop("llm_api_key", None)
+            raw = {**raw, **overrides}
+        cfg = EngineSettings.from_dict(raw)
+        try:
+            return await asyncio.to_thread(check_llm_connection, cfg)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"LLM test failed: {exc}") from exc
 
     @app.post("/api/engine/install")
     async def api_install_engine() -> dict[str, Any]:
@@ -292,16 +378,27 @@ def create_app(
             raise HTTPException(status_code=404, detail="Game not found.")
         current = _load_engine_settings(store)
         depth = body.depth if body and body.depth else current.review_depth
+        narrator = LlmMoveNarrator(current) if (current.llm_enabled and current.llm_auto_key_moments) else None
 
         if not stream:
             try:
                 review_meta, move_reviews = await asyncio.to_thread(
-                    review_game, game, engine, openings, explainer, depth
+                    review_game,
+                    game,
+                    engine,
+                    openings,
+                    explainer,
+                    depth,
+                    None,
+                    None,
+                    narrator,
                 )
             except Exception as exc:
                 raise HTTPException(status_code=500, detail=str(exc)) from exc
             store.save_review(game_id, review_meta, move_reviews)
-            return {"review": store.get_latest_review(game_id)}
+            saved = store.get_latest_review(game_id)
+            _auto_extract_drills(game, saved)
+            return {"review": saved}
 
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
@@ -321,9 +418,12 @@ def create_app(
                         "progress",
                         {"done": done, "total": total, "percent": round(done / max(1, total) * 100, 1)},
                     ),
+                    llm_narrator=narrator,
                 )
                 store.save_review(game_id, review_meta, move_reviews)
-                emit("done", {"review": store.get_latest_review(game_id)})
+                saved = store.get_latest_review(game_id)
+                _auto_extract_drills(game, saved)
+                emit("done", {"review": saved})
             except Exception as exc:
                 emit("error", {"message": str(exc)})
             finally:
@@ -344,6 +444,30 @@ def create_app(
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
+
+    @app.post("/api/games/{game_id}/moves/{ply}/narrate")
+    async def narrate_move(game_id: int, ply: int) -> dict[str, Any]:
+        review = store.get_latest_review(game_id)
+        if not review:
+            raise HTTPException(status_code=404, detail="Review not found for game.")
+        target = next((m for m in review["moves"] if m["ply"] == ply), None)
+        if not target:
+            raise HTTPException(status_code=404, detail="Move ply not found.")
+        current = _load_engine_settings(store)
+        if not current.llm_enabled:
+            raise HTTPException(status_code=400, detail="Enable Coach LLM in Settings first.")
+        narrator = LlmMoveNarrator(current)
+        try:
+            headline, detail = await asyncio.to_thread(
+                narrator.narrate_move_record,
+                target,
+                review.get("opening_name") or None,
+                True,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"LLM narration failed: {exc}") from exc
+        store.update_move_explanation(review["id"], ply, headline, detail)
+        return {"ply": ply, "headline": headline, "explanation": detail}
 
     @app.post("/api/games/{game_id}/deep-review")
     async def run_deep_review(
@@ -396,7 +520,9 @@ def create_app(
                 store.update_move_reviews(
                     review["id"], updated, summary, w_acc, b_acc, w_acpl, b_acpl, deep_reviewed=True
                 )
-                emit("done", {"review": store.get_latest_review(game_id)})
+                saved = store.get_latest_review(game_id)
+                _auto_extract_drills(game, saved)
+                emit("done", {"review": saved})
             except Exception as exc:
                 emit("error", {"message": str(exc)})
             finally:
@@ -513,6 +639,166 @@ def create_app(
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
+
+    # pillar 3: diagnostics & background batch review
+    @app.get("/api/diagnostics")
+    async def api_diagnostics(
+        player: str | None = Query(default=None),
+        time_class: str | None = Query(default=None),
+        color: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        total_games, bundles = store.get_reviewed_games_and_moves(
+            player=player or None,
+            time_class=time_class or None,
+            color=color if color in ("white", "black") else None,
+        )
+        data = compute_diagnostics(
+            total_games=total_games,
+            bundles=bundles,
+            player=player or None,
+            color_filter=color if color in ("white", "black") else None,
+        )
+        data["players"] = store.list_players(limit=25)
+        data["batch"] = batch.status()
+        return data
+
+    @app.post("/api/batch-review/start")
+    async def api_batch_start(body: BatchReviewStartRequest | None = None) -> dict[str, Any]:
+        current = _load_engine_settings(store)
+        depth = body.depth if body and body.depth else current.review_depth
+        return batch.start(
+            depth=depth,
+            limit=body.limit if body else 50,
+            source=body.source if body else None,
+            player=body.player if body else None,
+            auto_drills=body.auto_drills if body else True,
+        )
+
+    @app.get("/api/batch-review/status")
+    async def api_batch_status() -> dict[str, Any]:
+        return batch.status()
+
+    @app.post("/api/batch-review/cancel")
+    async def api_batch_cancel() -> dict[str, Any]:
+        return batch.cancel()
+
+    # pillar 4: drills, woodpecker cycles & conversion sparring
+    @app.post("/api/drills/generate")
+    async def api_generate_drills(body: DrillGenerateRequest | None = None) -> dict[str, Any]:
+        player = body.player if body else None
+        min_gap = body.min_pv_gap_win if body else 8.0
+        _, bundles = store.get_reviewed_games_and_moves(player=player or None)
+        created = 0
+        scanned = 0
+        for bundle in bundles:
+            scanned += 1
+            review_with_moves = {**bundle["review"], "moves": bundle["moves"]}
+            for drill in extract_drills_from_review(
+                bundle["game"], review_with_moves, player=player or None, min_pv_gap_win=min_gap
+            ):
+                _, is_new = store.upsert_drill(drill)
+                if is_new:
+                    created += 1
+        return {"scanned_games": scanned, "created": created, "total_drills": len(store.list_drills(limit=500))}
+
+    @app.get("/api/drills")
+    async def api_list_drills(
+        player: str | None = Query(default=None),
+        due_only: bool = Query(default=False),
+        tag: str | None = Query(default=None),
+        limit: int = Query(default=200, ge=1, le=500),
+    ) -> dict[str, Any]:
+        drills = store.list_drills(player=player or None, due_only=due_only, tag=tag or None, limit=limit)
+        tags = sorted({t for d in drills for t in (d.get("tactical_tags") or [])})
+        return {"drills": drills, "tags": tags}
+
+    @app.post("/api/drills/{drill_id}/attempt")
+    async def api_drill_attempt(drill_id: int, body: DrillAttemptRequest) -> dict[str, Any]:
+        drill = store.get_drill(drill_id)
+        if not drill:
+            raise HTTPException(status_code=404, detail="Drill not found.")
+        srs_fields = None
+        if body.mode == "srs":
+            srs_fields = compute_sm2(
+                reps=drill["reps"],
+                interval_days=drill["interval_days"],
+                ease_factor=drill["ease_factor"],
+                lapses=drill["lapses"],
+                solved=body.solved,
+                elapsed_ms=body.elapsed_ms,
+            )
+        updated = store.record_drill_attempt(
+            drill_id,
+            solved=body.solved,
+            elapsed_ms=body.elapsed_ms,
+            mode=body.mode,
+            cycle_id=body.cycle_id,
+            srs_fields=srs_fields,
+        )
+        cycle = None
+        if body.cycle_id is not None:
+            cycle = store.record_woodpecker_step(body.cycle_id, solved=body.solved, elapsed_ms=body.elapsed_ms)
+        return {"drill": updated, "cycle": cycle}
+
+    @app.get("/api/woodpecker")
+    async def api_list_woodpecker() -> dict[str, Any]:
+        return {"cycles": store.list_woodpecker_cycles()}
+
+    @app.post("/api/woodpecker")
+    async def api_create_woodpecker(body: WoodpeckerCreateRequest) -> dict[str, Any]:
+        if body.drill_ids:
+            ids = body.drill_ids
+        else:
+            drills = store.list_drills(player=body.player or None, limit=body.size)
+            ids = [d["id"] for d in drills]
+        if not ids:
+            raise HTTPException(status_code=400, detail="No drills available to create a Woodpecker set.")
+        cycle = store.create_woodpecker_cycle(body.name, ids)
+        return {"cycle": cycle}
+
+    @app.get("/api/woodpecker/{cycle_id}")
+    async def api_get_woodpecker(cycle_id: int) -> dict[str, Any]:
+        cycle = store.get_woodpecker_cycle(cycle_id)
+        if not cycle:
+            raise HTTPException(status_code=404, detail="Woodpecker cycle not found.")
+        drills = [d for did in cycle["drill_ids"] if (d := store.get_drill(did)) is not None]
+        return {"cycle": cycle, "drills": drills}
+
+    @app.post("/api/woodpecker/{cycle_id}/next-cycle")
+    async def api_next_woodpecker(cycle_id: int) -> dict[str, Any]:
+        nxt = store.start_next_woodpecker_cycle(cycle_id)
+        if not nxt:
+            raise HTTPException(status_code=404, detail="Woodpecker cycle not found.")
+        return {"cycle": nxt}
+
+    @app.delete("/api/woodpecker/{cycle_id}")
+    async def api_delete_woodpecker(cycle_id: int) -> dict[str, Any]:
+        if not store.delete_woodpecker_cycle(cycle_id):
+            raise HTTPException(status_code=404, detail="Woodpecker cycle not found.")
+        return {"deleted": True}
+
+    @app.post("/api/sparring/move")
+    async def api_sparring_move(body: SparringMoveRequest) -> dict[str, Any]:
+        try:
+            chess.Board(body.fen)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid FEN: {exc}") from exc
+        current = _load_engine_settings(store)
+        custom_cmd = current.sparring_engine_cmd if body.use_custom_engine else None
+        if body.use_custom_engine and not custom_cmd:
+            raise HTTPException(status_code=400, detail="No custom UCI engine command configured in Settings.")
+        elo = body.elo if body.elo is not None else current.sparring_elo
+        try:
+            return await asyncio.to_thread(
+                engine.play_sparring_move,
+                body.fen,
+                elo,
+                body.full_strength,
+                body.movetime_ms,
+                custom_cmd,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Sparring engine failed: {exc}") from exc
 
     if dist_dir.exists() and (dist_dir / "index.html").is_file():
         assets_dir = dist_dir / "assets"

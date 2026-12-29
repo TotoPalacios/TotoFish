@@ -49,6 +49,10 @@ interface ReviewPanelProps {
   onDeepMultipvChange: (m: number) => void
   onToggleDeepDive: (force?: boolean) => void
   onHoverPvArrow: (uci: string | null) => void
+  llmEnabled: boolean
+  narratingPly: number | null
+  onNarrateMove: (ply: number) => void
+  onSparHere: (fen: string, label: string, color: 'white' | 'black') => void
 }
 
 export function ReviewPanel({
@@ -80,6 +84,10 @@ export function ReviewPanel({
   onDeepMultipvChange,
   onToggleDeepDive,
   onHoverPvArrow,
+  llmEnabled,
+  narratingPly,
+  onNarrateMove,
+  onSparHere,
 }: ReviewPanelProps) {
   const moveListRef = useRef<HTMLDivElement | null>(null)
   const moves = review ? review.moves : baseMoves
@@ -239,7 +247,7 @@ export function ReviewPanel({
           {activeMove.explanation}
         </p>
 
-        <div className="insight-actions">
+        <div className="insight-actions" style={{ flexWrap: 'wrap' }}>
           {canExploreBest && (
             <button
               type="button"
@@ -263,6 +271,31 @@ export function ReviewPanel({
           >
             Deep dive
           </button>
+          <button
+            type="button"
+            className="btn btn-subtle"
+            style={{ height: 26, fontSize: 11.5 }}
+            onClick={() =>
+              onSparHere(
+                activeMove.fen_before,
+                `Move ${activeMove.move_number}${activeMove.color === 'white' ? '.' : '...'} ${activeMove.san}`,
+                activeMove.color,
+              )
+            }
+          >
+            Spar here
+          </button>
+          {llmEnabled && (
+            <button
+              type="button"
+              className="btn btn-subtle"
+              style={{ height: 26, fontSize: 11.5 }}
+              disabled={narratingPly === activeMove.ply}
+              onClick={() => onNarrateMove(activeMove.ply)}
+            >
+              {narratingPly === activeMove.ply ? 'Rephrasing...' : 'Coach rephrase'}
+            </button>
+          )}
           {activeMove.analyzed_depth > 0 && (
             <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)', marginLeft: 'auto' }}>
               d{activeMove.analyzed_depth}

@@ -1,12 +1,17 @@
 import type {
   AppSettings,
+  BatchReviewStatus,
   DeepDiveSnapshot,
+  DiagnosticsResponse,
+  DrillItem,
   EngineStatus,
   GameDetailResponse,
   GameReview,
   HealthResponse,
   ImportResponse,
   ReviewProgress,
+  SparringMoveResponse,
+  WoodpeckerCycle,
 } from './types'
 
 async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
@@ -37,6 +42,19 @@ export function updateSettings(updates: Partial<AppSettings>): Promise<AppSettin
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(updates),
+  })
+}
+
+export function testLlmConnection(payload: {
+  llm_provider?: string
+  llm_base_url?: string
+  llm_model?: string
+  llm_api_key?: string
+}): Promise<{ ok: boolean; provider: string; model: string; reply: string }> {
+  return jsonRequest('/api/settings/test-llm', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
   })
 }
 
@@ -83,6 +101,126 @@ export function importLichess(username: string, limit: number): Promise<ImportRe
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username, limit }),
+  })
+}
+
+export function narrateMove(
+  gameId: number,
+  ply: number,
+): Promise<{ ply: number; headline: string; explanation: string }> {
+  return jsonRequest(`/api/games/${gameId}/moves/${ply}/narrate`, {
+    method: 'POST',
+  })
+}
+
+// pillar 3: diagnostics & batch review
+export function fetchDiagnostics(params: {
+  player?: string
+  time_class?: string
+  color?: string
+}): Promise<DiagnosticsResponse> {
+  const q = new URLSearchParams()
+  if (params.player) q.set('player', params.player)
+  if (params.time_class && params.time_class !== 'all') q.set('time_class', params.time_class)
+  if (params.color && params.color !== 'all') q.set('color', params.color)
+  return jsonRequest(`/api/diagnostics?${q.toString()}`)
+}
+
+export function startBatchReview(payload: {
+  depth: number
+  limit: number
+  player?: string
+  source?: string
+}): Promise<BatchReviewStatus> {
+  return jsonRequest('/api/batch-review/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...payload, auto_drills: true }),
+  })
+}
+
+export function fetchBatchStatus(): Promise<BatchReviewStatus> {
+  return jsonRequest('/api/batch-review/status')
+}
+
+export function cancelBatchReview(): Promise<BatchReviewStatus> {
+  return jsonRequest('/api/batch-review/cancel', { method: 'POST' })
+}
+
+// pillar 4: drills, woodpecker & sparring
+export function generateDrills(player?: string): Promise<{
+  scanned_games: number
+  created: number
+  total_drills: number
+}> {
+  return jsonRequest('/api/drills/generate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ player: player || null, min_pv_gap_win: 8.0 }),
+  })
+}
+
+export function listDrills(params: {
+  player?: string
+  due_only?: boolean
+  tag?: string
+}): Promise<{ drills: DrillItem[]; tags: string[] }> {
+  const q = new URLSearchParams()
+  if (params.player) q.set('player', params.player)
+  if (params.due_only) q.set('due_only', 'true')
+  if (params.tag) q.set('tag', params.tag)
+  return jsonRequest(`/api/drills?${q.toString()}`)
+}
+
+export function submitDrillAttempt(
+  drillId: number,
+  payload: { solved: boolean; elapsed_ms: number; mode: 'srs' | 'woodpecker'; cycle_id?: number | null },
+): Promise<{ drill: DrillItem; cycle: WoodpeckerCycle | null }> {
+  return jsonRequest(`/api/drills/${drillId}/attempt`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function listWoodpeckerCycles(): Promise<{ cycles: WoodpeckerCycle[] }> {
+  return jsonRequest('/api/woodpecker')
+}
+
+export function createWoodpeckerCycle(payload: {
+  name: string
+  size: number
+  player?: string
+}): Promise<{ cycle: WoodpeckerCycle }> {
+  return jsonRequest('/api/woodpecker', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function getWoodpeckerCycle(cycleId: number): Promise<{ cycle: WoodpeckerCycle; drills: DrillItem[] }> {
+  return jsonRequest(`/api/woodpecker/${cycleId}`)
+}
+
+export function startNextWoodpeckerCycle(cycleId: number): Promise<{ cycle: WoodpeckerCycle }> {
+  return jsonRequest(`/api/woodpecker/${cycleId}/next-cycle`, { method: 'POST' })
+}
+
+export function deleteWoodpeckerCycle(cycleId: number): Promise<{ deleted: boolean }> {
+  return jsonRequest(`/api/woodpecker/${cycleId}`, { method: 'DELETE' })
+}
+
+export function requestSparringMove(payload: {
+  fen: string
+  elo: number
+  full_strength: boolean
+  use_custom_engine: boolean
+}): Promise<SparringMoveResponse> {
+  return jsonRequest('/api/sparring/move', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
   })
 }
 

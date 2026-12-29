@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter
+import threading
 from typing import Any, Callable, Protocol
 
 import chess
@@ -20,6 +21,10 @@ from totofish.engine.uci import EngineLine
 from totofish.importers.pgn import parse_pgn_game
 
 KEY_GRADES = ("brilliant", "great", "blunder", "missed_win", "mistake")
+
+
+class ReviewCancelledError(Exception):
+    """Raised when a caller cancels an in-flight game review."""
 
 
 class PositionAnalyzer(Protocol):
@@ -203,6 +208,8 @@ def review_game(
     explainer: MoveExplainer,
     depth: int = 18,
     on_progress: Callable[[int, int, dict[str, Any] | None], None] | None = None,
+    cancel_event: threading.Event | None = None,
+    llm_narrator: Any | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     parsed = parse_pgn_game(game["pgn"], source=game.get("source", "pgn"))
     if parsed is None or not parsed["moves"]:
@@ -218,6 +225,8 @@ def review_game(
     needed_indices = list(range(0, total + 1))
 
     for step, pos_idx in enumerate(needed_indices, start=1):
+        if cancel_event is not None and cancel_event.is_set():
+            raise ReviewCancelledError("Review cancelled.")
         fen = moves_meta[pos_idx]["fen_before"] if pos_idx < total else moves_meta[total - 1]["fen_after"]
         positions[pos_idx] = engine.analyze_position(fen, depth=depth, multipv=2)
         if on_progress:
@@ -236,6 +245,18 @@ def review_game(
             analyzed_depth=depth,
         )
         move_reviews.append(rec)
+
+    if llm_narrator is not None:
+        key_targets = sorted(
+            [m for m in move_reviews if m["classification"] in KEY_GRADES],
+            key=lambda m: -float(m.get("win_loss") or 0.0),
+        )[:5]
+        for move in key_targets:
+            if cancel_event is not None and cancel_event.is_set():
+                break
+            headline, detail = llm_narrator.narrate_move_record(move, opening_name=opening.name or None)
+            move["headline"] = headline
+            move["explanation"] = detail
 
     white_acc, black_acc, white_acpl, black_acpl, summary = summarize_moves(move_reviews)
     review_meta = {

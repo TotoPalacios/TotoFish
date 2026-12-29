@@ -2,21 +2,17 @@
 
 Local-first native Stockfish game review, full-history diagnostics, and blunder training.
 
-TotoFish runs native Stockfish directly on your machine over UCI instead of relying on depth-capped browser WebAssembly. Your games, engine reviews, and cached deep evaluations stay in a local SQLite database.
+TotoFish runs native Stockfish directly on your machine over UCI instead of relying on depth-capped browser WebAssembly. Your games, engine reviews, cached deep evaluations, drill schedules, and Woodpecker cycles stay in a local SQLite database.
 
-## Status (v0.1)
-
-Included in this version (Pillars 1 and 2):
+## Included Features (v0.2)
 
 - **Game Sync & Library:** Import from Chess.com PubAPI, Lichess API, or multi-game PGN paste/upload. Stores games with deduplication, clocks (`%clk`), time spent per move, and search/source filters in SQLite.
 - **Full Game Review:** Fast native Stockfish pass (configurable depth, default 18, `MultiPV 2`), Lichess win-probability accuracy curve, ACPL, 10 move grades (`Brilliant`, `Great`, `Best`, `Excellent`, `Good`, `Book`, `Inaccuracy`, `Mistake`, `Missed Win`, `Blunder`), bundled Lichess CC0 ECO openings with transposition matching, and deterministic rule-based tactical explanations grounded in engine lines.
 - **Deep Dive & Smart Deep Review:** Live interactive `MultiPV 1-5` streaming analysis for any game move or explored variation (with cached results in SQLite), plus one-click Smart Deep Review that re-checks up to 10 key turning points at higher depth.
+- **Whole-History Diagnostics (Batch Review):** Background batch review queue (`totofish batch-review` or in-app button) plus SQLite analytics covering opening eval bleed by color, `%clk` and think-time blunder rates, blown winning positions (`>= 80%` win chance not converted), and recurring tactical themes with one-click jumps back to the board.
+- **Blunder Drills, Woodpecker & Conversion Sparring:** `MultiPV 2`-verified blunder puzzles automatically extracted from reviewed games with SM-2 spaced repetition, repeat-cycle Woodpecker sets with accuracy/time tracking, and conversion sparring against Stockfish (`UCI_LimitStrength` / `UCI_Elo` on an isolated engine instance) or an optional custom UCI engine command (such as Maia via `lc0`).
+- **Optional Coach LLM Narrator:** Off by default. Wire in local Ollama or any OpenAI-compatible API in `Settings -> Coach LLM` to rephrase Stockfish-grounded explanations, with automatic fallback to deterministic text if unreachable.
 - **Cross-Platform Engine Setup:** Auto-detects Stockfish on Windows, macOS, and Linux, or downloads and verifies the latest official release via `totofish install-engine` or the in-app Settings modal.
-
-Planned next (Pillars 3 and 4; schema groundwork like the `drills` table is already in place):
-
-- **Whole-History Diagnostics:** Background batch analysis of 100-1,000+ games for opening eval bleed, time-trouble blunders, blown winning positions, and recurring tactical themes.
-- **Blunder Drills & Conversion Sparring:** `MultiPV 2`-verified puzzles from your own games with spaced repetition, plus sparring against Stockfish or Maia.
 
 ## Quickstart
 
@@ -27,16 +23,24 @@ Planned next (Pillars 3 and 4; schema groundwork like the `drills` table is alre
 
 ### Windows (PowerShell)
 
+Use the helper scripts (recommended):
+
 ```powershell
 git clone https://github.com/TotoPalacios/TotoFish.git
 cd TotoFish
+.\scripts\setup.ps1
+.\scripts\run.ps1
+```
 
+Or run the steps manually:
+
+```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -e .
 
 cd frontend
-npm install
+npm ci
 npm run build
 cd ..
 
@@ -55,7 +59,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -e .
 
-cd frontend && npm install && npm run build && cd ..
+cd frontend && npm ci && npm run build && cd ..
 
 totofish install-engine
 totofish doctor
@@ -69,6 +73,13 @@ Open `http://127.0.0.1:8000` (the CLI opens it automatically unless `--no-browse
 - `totofish serve [--host 127.0.0.1] [--port 8000] [--no-browser]` - start the local FastAPI server and web UI
 - `totofish install-engine` - download and verify the latest native Stockfish release (falls back to direct GitHub release download if API rate limits hit)
 - `totofish doctor` - inspect platform paths, SQLite location, engine settings, and Stockfish UCI health
+- `totofish batch-review [--limit 50] [--depth 18] [--player USERNAME]` - review unreviewed games in SQLite and extract blunder drills
+
+### Optional Coach LLM & Maia Sparring
+
+- **Ollama (local):** Install Ollama, pull a model (for example `ollama pull llama3.2:3b`), then open `Settings -> Coach LLM`, enable it, and click `Test Connection`.
+- **OpenAI-compatible API:** Pick `OpenAI-compatible API`, set Base URL and Model, and enter an API key (or export `TOTOFISH_LLM_API_KEY`). Saved keys are masked by `GET /api/settings`.
+- **Maia / custom UCI sparring:** Open `Settings -> Sparring` and provide your UCI engine command, such as `"C:\tools\lc0\lc0.exe" --weights="C:\models\maia-1500.pb.gz"`. Sparring runs on its own process so review and Deep Dive engines stay untouched.
 
 ### Optional Dev Mode
 
@@ -90,16 +101,18 @@ Vite proxies `/api` requests to `http://127.0.0.1:8000`.
 ```text
 backend/totofish/
   api/          FastAPI routes, SSE streams, and static SPA fallback
-  analysis/     Scoring curves, move grading, ECO book, tactical explainer, reviewer pipeline
-  db/           Thread-safe SQLite store (games, reviews, move_reviews, deep_evals, drills, settings)
-  engine/       Cross-platform Stockfish installer/verifier and threaded UCI service
+  analysis/     Scoring, openings, explainer, LLM narrator, reviewer, diagnostics, batch, drills
+  db/           Thread-safe SQLite store (games, reviews, move_reviews, deep_evals, drills, woodpecker_cycles, drill_attempts, settings)
+  engine/       Cross-platform Stockfish installer/verifier and threaded UCI service (review, deep dive, sparring)
   importers/    PGN parser (with %clk math), Chess.com PubAPI, and Lichess NDJSON clients
   data/openings Bundled Lichess CC0 ECO TSV files (a.tsv through e.tsv)
   cli.py        totofish / tf CLI entrypoints
 frontend/src/
-  components/   ChessBoardPanel, EvalBar, EvalChart, ReviewPanel, ImportModal, EngineSettingsModal
+  components/   ChessBoardPanel, EvalBar, EvalChart, ReviewPanel, DiagnosticsView, DrillsView, ImportModal, EngineSettingsModal
   utils/        Eval formatting, clock display, material diff, and chess.js legal move helpers
-tests/          Unit and Stockfish 19 API integration tests
+scripts/        Windows PowerShell setup.ps1 and run.ps1 helpers
+tests/          Unit, Windows compatibility, and Stockfish 19 API integration tests
+.github/        GitHub Actions CI running on ubuntu-latest and windows-latest
 ```
 
 ## Local Data Locations
@@ -117,7 +130,7 @@ pip install -e ".[dev]"
 pytest -v
 ```
 
-Note that `tests/test_api_integration.py` expects a working local Stockfish binary (run `totofish install-engine` first).
+`tests/test_api_integration.py` expects a working local Stockfish binary (run `totofish install-engine` first). GitHub Actions CI runs the full backend test suite on both `ubuntu-latest` and `windows-latest` with live Stockfish downloads, plus the frontend production build.
 
 ## Legal & License
 

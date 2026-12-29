@@ -179,4 +179,65 @@ def test_store_creates_future_drills_table(tmp_path: Path) -> None:
             "SELECT name FROM sqlite_master WHERE type='table'"
         ).fetchall()
     }
-    assert {"games", "reviews", "move_reviews", "deep_evals", "drills", "settings"} <= tables
+    assert {"games", "reviews", "move_reviews", "deep_evals", "drills", "woodpecker_cycles", "drill_attempts", "settings"} <= tables
+
+
+def test_store_migrates_v01_drills_schema_and_runs_woodpecker(tmp_path: Path) -> None:
+    import sqlite3
+
+    db_path = tmp_path / "legacy.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        """
+        CREATE TABLE drills (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            game_id INTEGER NOT NULL,
+            ply INTEGER NOT NULL,
+            fen TEXT NOT NULL,
+            solution_uci TEXT NOT NULL,
+            solution_pv_json TEXT NOT NULL DEFAULT '[]',
+            pv_gap_win REAL,
+            tactical_tags_json TEXT NOT NULL DEFAULT '[]',
+            due_at TEXT,
+            interval_days REAL NOT NULL DEFAULT 0,
+            ease_factor REAL NOT NULL DEFAULT 2.5,
+            reps INTEGER NOT NULL DEFAULT 0,
+            lapses INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            UNIQUE(game_id, ply)
+        )
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    store = Store(db_path)
+    cols = {row["name"] for row in store._conn.execute("PRAGMA table_info(drills)").fetchall()}
+    assert {"player_color", "played_uci", "played_san", "best_san", "classification", "headline", "last_reviewed_at"} <= cols
+
+    game, _ = store.upsert_game(_sample_game("wp1"))
+    d1, created = store.upsert_drill({
+        "game_id": game["id"],
+        "ply": 3,
+        "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        "solution_uci": "e2e4",
+        "solution_pv": ["e2e4", "e7e5"],
+        "pv_gap_win": 16.0,
+        "tactical_tags": ["fork"],
+        "player_color": "white",
+        "played_uci": "a2a3",
+        "played_san": "a3",
+        "best_san": "e4",
+        "classification": "blunder",
+        "headline": "Allows fork",
+    })
+    assert created is True
+    cycle = store.create_woodpecker_cycle("Opening Set", [d1["id"]])
+    done_cycle = store.record_woodpecker_step(cycle["id"], solved=True, elapsed_ms=4200)
+    assert done_cycle is not None
+    assert done_cycle["status"] == "completed"
+    assert done_cycle["solved_count"] == 1
+    next_cycle = store.start_next_woodpecker_cycle(cycle["id"])
+    assert next_cycle is not None
+    assert next_cycle["cycle_number"] == 2
+

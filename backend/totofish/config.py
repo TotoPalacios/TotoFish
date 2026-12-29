@@ -55,10 +55,22 @@ class EngineSettings:
     deep_depth: int = 26
     deep_multipv: int = 3
     syzygy_path: str | None = None
+    # optional LLM coach phrasing (disabled by default)
+    llm_enabled: bool = False
+    llm_provider: str = "ollama"
+    llm_base_url: str = "http://127.0.0.1:11434"
+    llm_model: str = "llama3.2:3b"
+    llm_api_key: str | None = None
+    llm_auto_key_moments: bool = False
+    # conversion sparring defaults
+    sparring_elo: int = 1600
+    sparring_engine_cmd: str | None = None
 
     def __post_init__(self) -> None:
         if self.threads <= 0:
             self.threads = default_threads()
+        if self.llm_provider not in ("ollama", "openai"):
+            self.llm_provider = "ollama"
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -66,6 +78,9 @@ class EngineSettings:
     @classmethod
     def from_dict(cls, data: dict) -> EngineSettings:
         defaults = cls()
+        provider = str(data.get("llm_provider") or defaults.llm_provider).strip().lower()
+        if provider not in ("ollama", "openai"):
+            provider = "ollama"
         return cls(
             stockfish_path=data.get("stockfish_path") or None,
             threads=int(data.get("threads", defaults.threads) or defaults.threads),
@@ -74,4 +89,14 @@ class EngineSettings:
             deep_depth=max(10, min(50, int(data.get("deep_depth", defaults.deep_depth)))),
             deep_multipv=max(1, min(5, int(data.get("deep_multipv", defaults.deep_multipv)))),
             syzygy_path=data.get("syzygy_path") or None,
+            llm_enabled=bool(data.get("llm_enabled", False)),
+            llm_provider=provider,
+            llm_base_url=(str(data.get("llm_base_url") or defaults.llm_base_url)).strip().rstrip("/"),
+            llm_model=(str(data.get("llm_model") or defaults.llm_model)).strip(),
+            llm_api_key=data.get("llm_api_key") or None,
+            llm_auto_key_moments=bool(data.get("llm_auto_key_moments", False)),
+            sparring_elo=max(1320, min(3190, int(data.get("sparring_elo", defaults.sparring_elo)))),
+            sparring_engine_cmd=(str(data.get("sparring_engine_cmd")).strip() or None)
+            if data.get("sparring_engine_cmd")
+            else None,
         )

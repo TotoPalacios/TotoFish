@@ -37,6 +37,15 @@ export interface AppSettings {
   syzygy_path: string | null
   default_chesscom_user: string
   default_lichess_user: string
+  llm_enabled: boolean
+  llm_provider: 'ollama' | 'openai'
+  llm_base_url: string
+  llm_model: string
+  llm_api_key?: string | null
+  llm_api_key_set?: boolean
+  llm_auto_key_moments: boolean
+  sparring_elo: number
+  sparring_engine_cmd: string | null
 }
 
 export interface GameSummary {
@@ -179,4 +188,178 @@ export interface ReviewProgress {
   percent: number
   ply?: number | null
   san?: string | null
+}
+
+// pillar 3: diagnostics & batch review
+export interface BatchReviewStatus {
+  running: boolean
+  done: number
+  total: number
+  current_game_id: number | null
+  current_label: string | null
+  current_ply_pct: number
+  drills_created: number
+  errors: Array<{ game_id: number; error: string }>
+  cancelled: boolean
+  depth: number
+}
+
+export interface OpeningBleedRow {
+  eco: string
+  opening_name: string
+  color: 'white' | 'black'
+  games: number
+  wins: number
+  draws: number
+  losses: number
+  avg_accuracy: number
+  avg_eval_cp_at_exit: number
+  avg_win_pct_at_exit: number
+  blunder_rate_pct: number
+}
+
+export interface ClockBucketRow {
+  key: string
+  label: string
+  moves: number
+  blunders: number
+  mistakes?: number
+  blunder_rate_pct: number
+  avg_win_loss: number
+}
+
+export interface TimeTroubleMove {
+  game_id: number
+  ply: number
+  move_number: number
+  color: 'white' | 'black'
+  san: string
+  classification: Classification
+  clock_seconds: number
+  win_loss: number
+  headline: string
+  opponent: string
+  fen_before: string
+}
+
+export interface BlownWin {
+  game_id: number
+  opponent: string
+  color: 'white' | 'black'
+  result: string
+  outcome: 'draw' | 'loss'
+  opening_name: string
+  peak_ply: number
+  peak_win_pct: number
+  peak_eval_cp: number | null
+  peak_mate: number | null
+  slip_ply: number
+  slip_san: string
+  slip_win_loss: number
+  slip_headline: string
+  fen_at_peak: string
+  played_at: string | null
+}
+
+export interface TacticalThemeExample {
+  game_id: number
+  ply: number
+  move_number: number
+  color: 'white' | 'black'
+  san: string
+  classification: Classification
+  win_loss: number
+  headline: string
+  opponent: string
+}
+
+export interface TacticalThemeRow {
+  tag: string
+  count: number
+  blunder_count: number
+  avg_win_loss: number
+  examples: TacticalThemeExample[]
+}
+
+export interface DiagnosticsResponse {
+  overview: {
+    total_games: number
+    reviewed_games: number
+    unreviewed_games: number
+    wins: number
+    draws: number
+    losses: number
+    white_accuracy: number
+    black_accuracy: number
+    white_acpl: number
+    black_acpl: number
+    avg_blunders_per_game: number
+    grade_counts: Partial<Record<Classification, number>>
+  }
+  opening_bleed: OpeningBleedRow[]
+  time_trouble: {
+    clock_buckets: ClockBucketRow[]
+    think_buckets: ClockBucketRow[]
+    worst_moves: TimeTroubleMove[]
+  }
+  blown_wins: BlownWin[]
+  tactical_themes: TacticalThemeRow[]
+  players: Array<{ name: string; games: number }>
+  batch: BatchReviewStatus
+}
+
+// pillar 4: drills, woodpecker & conversion sparring
+export interface DrillItem {
+  id: number
+  game_id: number
+  ply: number
+  fen: string
+  solution_uci: string
+  solution_pv: string[]
+  pv_gap_win: number | null
+  tactical_tags: string[]
+  due_at: string | null
+  interval_days: number
+  ease_factor: number
+  reps: number
+  lapses: number
+  player_color: 'white' | 'black' | null
+  played_uci: string | null
+  played_san: string | null
+  best_san: string | null
+  classification: Classification | null
+  headline: string | null
+  last_reviewed_at: string | null
+  created_at: string
+  white_player: string
+  black_player: string
+  opening_name: string | null
+  eco: string | null
+  played_at: string | null
+}
+
+export interface WoodpeckerCycle {
+  id: number
+  name: string
+  cycle_number: number
+  drill_ids: number[]
+  current_index: number
+  solved_count: number
+  failed_count: number
+  total_elapsed_ms: number
+  status: 'active' | 'completed'
+  created_at: string
+  completed_at: string | null
+}
+
+export interface SparringMoveResponse {
+  uci: string | null
+  san: string | null
+  fen_after: string
+  game_over: boolean
+  outcome: string | null
+  winner: 'white' | 'black' | 'draw' | null
+  eval_cp: number | null
+  eval_mate: number | null
+  engine_name: string
 }

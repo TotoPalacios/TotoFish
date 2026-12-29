@@ -4,20 +4,25 @@ import type { DrawShape } from 'chessground/draw'
 import type { Key } from 'chessground/types'
 import {
   deleteGame,
+  fetchDiagnostics,
   fetchHealth,
   fetchSettings,
   getGameDetail,
   listGames,
+  narrateMove,
   streamDeepDive,
   streamDeepReview,
   streamReview,
 } from './api'
 import { ChessBoardPanel } from './components/ChessBoardPanel'
+import { DiagnosticsView } from './components/DiagnosticsView'
+import { DrillsView, type DrillsSubTab, type SparringSeed } from './components/DrillsView'
 import { EngineSettingsModal } from './components/EngineSettingsModal'
 import { ImportModal } from './components/ImportModal'
 import { ReviewPanel, type AnalysisTab } from './components/ReviewPanel'
 import type {
   AppSettings,
+  BlownWin,
   DeepDiveSnapshot,
   EngineStatus,
   GameDetailResponse,
@@ -39,7 +44,14 @@ interface ExplorationState {
   index: number
 }
 
+type AppView = 'analyze' | 'diagnostics' | 'drills'
+
 export function App() {
+  const [view, setView] = useState<AppView>('analyze')
+  const [drillsSubTab, setDrillsSubTab] = useState<DrillsSubTab>('srs')
+  const [sparringSeed, setSparringSeed] = useState<SparringSeed | null>(null)
+  const [blownWins, setBlownWins] = useState<BlownWin[]>([])
+
   const [engine, setEngine] = useState<EngineStatus | null>(null)
   const [settings, setSettings] = useState<AppSettings>({
     stockfish_path: null,
@@ -51,6 +63,14 @@ export function App() {
     syzygy_path: null,
     default_chesscom_user: 'palaci0s',
     default_lichess_user: '',
+    llm_enabled: false,
+    llm_provider: 'ollama',
+    llm_base_url: 'http://127.0.0.1:11434',
+    llm_model: 'llama3.2:3b',
+    llm_api_key_set: false,
+    llm_auto_key_moments: false,
+    sparring_elo: 1600,
+    sparring_engine_cmd: null,
   })
 
   const [sidebarOpen, setSidebarOpen] = useState(true)
@@ -75,6 +95,7 @@ export function App() {
   const [reviewError, setReviewError] = useState<string | null>(null)
   const [isDeepReviewing, setIsDeepReviewing] = useState(false)
   const [deepReviewProgress, setDeepReviewProgress] = useState<ReviewProgress | null>(null)
+  const [narratingPly, setNarratingPly] = useState<number | null>(null)
 
   const [deepTargetDepth, setDeepTargetDepth] = useState(26)
   const [deepMultipv, setDeepMultipv] = useState(3)
@@ -104,7 +125,16 @@ export function App() {
     }
   }, [sourceFilter, searchQuery])
 
-  const loadGame = useCallback(async (id: number) => {
+  const refreshBlownWins = useCallback(async () => {
+    try {
+      const d = await fetchDiagnostics({})
+      setBlownWins(d.blown_wins)
+    } catch {
+      // ignore if empty
+    }
+  }, [])
+
+  const loadGame = useCallback(async (id: number, targetPly = 0) => {
     reviewAbortRef.current?.abort()
     setIsReviewing(false)
     setIsDeepReviewing(false)
@@ -117,7 +147,7 @@ export function App() {
       const data = await getGameDetail(id)
       setSelectedGameId(id)
       setDetail(data)
-      setCurrentPly(0)
+      setCurrentPly(targetPly)
       // orient toward the owner's account automatically when present
       if (data.game.black_player.toLowerCase() === 'palaci0s') setOrientation('black')
       else setOrientation('white')
@@ -139,6 +169,7 @@ export function App() {
     void refreshGames('all', '').then((list) => {
       if (list.length > 0) void loadGame(list[0].id)
     })
+    void refreshBlownWins()
     // run once on mount
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -267,6 +298,7 @@ export function App() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (view !== 'analyze') return
       const target = e.target as HTMLElement | null
       if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
       if (showImport || showSettings) return
@@ -288,7 +320,7 @@ export function App() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [showImport, showSettings, handleStepPrev, handleStepNext, handleStepFirst, handleStepLast])
+  }, [view, showImport, showSettings, handleStepPrev, handleStepNext, handleStepFirst, handleStepLast])
 
   const handleUserMove = useCallback(
     (from: string, to: string) => {
@@ -308,7 +340,6 @@ export function App() {
         const lastMoves = [...exploration.lastMoves.slice(0, exploration.index + 1), pair]
         setExploration({ fens, lastMoves, index: fens.length - 1 })
       } else {
-        // snap back to main line when user simply plays the game move
         const nextGameMove = moves[currentPly]
         if (nextGameMove && nextGameMove.uci.startsWith(`${from}${to}`)) {
           setCurrentPly(currentPly + 1)
@@ -365,6 +396,7 @@ export function App() {
             setIsReviewing(false)
             setReviewProgress(null)
             void refreshGames(sourceFilter, searchQuery)
+            void refreshBlownWins()
           },
           onError: (msg) => {
             setReviewError(msg)
@@ -417,6 +449,31 @@ export function App() {
     }
   }
 
+  const handleNarrateMove = async (ply: number) => {
+    if (!selectedGameId) return
+    setNarratingPly(ply)
+    setReviewError(null)
+    try {
+      const res = await narrateMove(selectedGameId, ply)
+      setDetail((prev) => {
+        if (!prev?.review) return prev
+        return {
+          ...prev,
+          review: {
+            ...prev.review,
+            moves: prev.review.moves.map((m) =>
+              m.ply === ply ? { ...m, headline: res.headline, explanation: res.explanation } : m,
+            ),
+          },
+        }
+      })
+    } catch (err) {
+      setReviewError(err instanceof Error ? err.message : 'Coach rephrase failed.')
+    } finally {
+      setNarratingPly(null)
+    }
+  }
+
   const handleDeleteGame = async (id: number) => {
     try {
       await deleteGame(id)
@@ -437,12 +494,37 @@ export function App() {
   const handleImported = (res: ImportResponse) => {
     void refreshGames(sourceFilter, searchQuery)
     if (res.games.length > 0) {
+      setView('analyze')
       void loadGame(res.games[0].id)
       setActiveTab('review')
     }
   }
 
-  // active evaluation for the vertical eval bar
+  const handleInspectMove = useCallback(
+    (gameId: number, ply: number) => {
+      setView('analyze')
+      setActiveTab('review')
+      void loadGame(gameId, ply)
+    },
+    [loadGame],
+  )
+
+  const handleSparPosition = useCallback((fen: string, label: string, color: 'white' | 'black') => {
+    setSparringSeed({ fen, label, color })
+    setDrillsSubTab('sparring')
+    setView('drills')
+  }, [])
+
+  const handleOpenDeepDiveFen = useCallback(
+    (fen: string) => {
+      setView('analyze')
+      setActiveTab('deep')
+      setExploration({ fens: [fen], lastMoves: [null], index: 0 })
+      void startDeepDive(fen, false)
+    },
+    [startDeepDive],
+  )
+
   const activeEval = useMemo(() => {
     if (deepSnapshot && deepSnapshot.fen === activeFen && deepSnapshot.lines[0]) {
       return { cp: deepSnapshot.lines[0].cp, mate: deepSnapshot.lines[0].mate }
@@ -457,7 +539,6 @@ export function App() {
     return { cp: null, mate: null }
   }, [deepSnapshot, activeFen, exploration, detail, currentPly, activeMoveReview])
 
-  // arrows: hovered PV preview wins, otherwise show best move when user made an inaccuracy/mistake/blunder
   const arrows = useMemo<DrawShape[]>(() => {
     if (hoverArrowUci) {
       const pair = splitUci(hoverArrowUci)
@@ -480,7 +561,6 @@ export function App() {
     return []
   }, [hoverArrowUci, deepSnapshot, activeFen, exploration, activeMoveReview])
 
-  // latest clocks up to currentPly for each side
   const clocks = useMemo(() => {
     let white: number | null = null
     let black: number | null = null
@@ -509,26 +589,64 @@ export function App() {
     <div className="app-shell">
       <header className="topbar">
         <div className="topbar-left">
-          <button
-            type="button"
-            className="btn btn-subtle btn-icon"
-            onClick={() => setSidebarOpen((o) => !o)}
-            title="Toggle games sidebar"
-            aria-label="Toggle games sidebar"
-          >
-            &#9776;
-          </button>
+          {view === 'analyze' && (
+            <button
+              type="button"
+              className="btn btn-subtle btn-icon"
+              onClick={() => setSidebarOpen((o) => !o)}
+              title="Toggle games sidebar"
+              aria-label="Toggle games sidebar"
+            >
+              &#9776;
+            </button>
+          )}
           <div className="brand">
             <span className="brand-mark">TF</span>
             <h1 className="brand-title">TotoFish</h1>
-            <span className="brand-sub">Local Stockfish review &amp; deep dive</span>
           </div>
+          <nav className="view-nav" aria-label="Primary views">
+            <button
+              type="button"
+              className={`view-nav-btn ${view === 'analyze' ? 'active' : ''}`}
+              onClick={() => setView('analyze')}
+            >
+              Analyze
+            </button>
+            <button
+              type="button"
+              className={`view-nav-btn ${view === 'diagnostics' ? 'active' : ''}`}
+              onClick={() => {
+                void refreshBlownWins()
+                setView('diagnostics')
+              }}
+            >
+              Diagnostics
+            </button>
+            <button
+              type="button"
+              className={`view-nav-btn ${view === 'drills' ? 'active' : ''}`}
+              onClick={() => {
+                void refreshBlownWins()
+                setView('drills')
+              }}
+            >
+              Drills &amp; Sparring
+            </button>
+          </nav>
         </div>
 
         <div className="topbar-right">
           <button type="button" className="engine-pill" onClick={() => setShowSettings(true)}>
-            <span className={`status-dot ${engine?.available ? 'online' : 'offline'}`} />
-            <span>{engine?.available ? engine.name : 'Engine missing'}</span>
+            <span
+              className={`status-dot ${engine === null ? '' : engine.available ? 'online' : 'offline'}`}
+            />
+            <span>
+              {engine === null
+                ? 'Checking engine...'
+                : engine.available
+                  ? engine.name
+                  : 'Engine missing'}
+            </span>
           </button>
           <button type="button" className="btn btn-primary" onClick={() => setShowImport(true)}>
             + Import
@@ -539,159 +657,183 @@ export function App() {
         </div>
       </header>
 
-      <main className={`workspace ${sidebarOpen ? '' : 'sidebar-collapsed'}`}>
-        <aside className="sidebar" aria-label="Game library">
-          <div className="sidebar-controls">
-            <input
-              className="search-input"
-              placeholder="Search player or opening..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-            />
-            <div className="filter-row">
-              {['all', 'chesscom', 'lichess', 'pgn'].map((src) => (
-                <button
-                  key={src}
-                  type="button"
-                  className={`filter-chip ${sourceFilter === src ? 'active' : ''}`}
-                  onClick={() => setSourceFilter(src)}
-                >
-                  {src === 'chesscom' ? 'C.com' : src.charAt(0).toUpperCase() + src.slice(1)}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="game-list">
-            {games.length === 0 ? (
-              <div className="empty-state">
-                <h3>Library is empty</h3>
-                <p>Sync your Chess.com or Lichess games, or drop in a PGN file.</p>
-                <button type="button" className="btn btn-ghost" onClick={() => setShowImport(true)}>
-                  Import games
-                </button>
-              </div>
-            ) : (
-              games.map((g) => {
-                const active = g.id === selectedGameId
-                return (
-                  <div
-                    key={g.id}
-                    className={`game-item ${active ? 'active' : ''}`}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => void loadGame(g.id)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') void loadGame(g.id)
-                    }}
+      {view === 'diagnostics' ? (
+        <DiagnosticsView
+          engineAvailable={Boolean(engine?.available)}
+          defaultDepth={settings.review_depth}
+          defaultPlayer={settings.default_chesscom_user || ''}
+          onInspectMove={handleInspectMove}
+          onSparPosition={handleSparPosition}
+        />
+      ) : view === 'drills' ? (
+        <DrillsView
+          settings={settings}
+          engineAvailable={Boolean(engine?.available)}
+          initialSubTab={drillsSubTab}
+          sparringSeed={sparringSeed}
+          blownWins={blownWins}
+          onInspectMove={handleInspectMove}
+          onOpenDeepDiveFen={handleOpenDeepDiveFen}
+        />
+      ) : (
+        <main className={`workspace ${sidebarOpen ? '' : 'sidebar-collapsed'}`}>
+          <aside className="sidebar" aria-label="Game library">
+            <div className="sidebar-controls">
+              <input
+                className="search-input"
+                placeholder="Search player or opening..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+              <div className="filter-row">
+                {['all', 'chesscom', 'lichess', 'pgn'].map((src) => (
+                  <button
+                    key={src}
+                    type="button"
+                    className={`filter-chip ${sourceFilter === src ? 'active' : ''}`}
+                    onClick={() => setSourceFilter(src)}
                   >
-                    <div className="game-item-top">
-                      <span className="game-players">
-                        {g.white_player} vs {g.black_player}
-                      </span>
-                      <span className="game-result">{g.result}</span>
-                    </div>
-                    <div className="game-item-meta">
-                      <span className="game-opening">
-                        {g.opening_name || formatShortDate(g.played_at) || g.source}
-                      </span>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                        {g.white_accuracy !== null && g.white_accuracy !== undefined ? (
-                          <span className="game-acc-badge">
-                            {g.white_accuracy.toFixed(0)}/{g.black_accuracy?.toFixed(0)}
-                          </span>
-                        ) : (
-                          <span className="game-acc-badge unreviewed">New</span>
-                        )}
-                        <button
-                          type="button"
-                          className="btn-subtle"
-                          style={{ padding: '0 4px', fontSize: 11, borderRadius: 4 }}
-                          title="Delete game"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            void handleDeleteGame(g.id)
-                          }}
-                        >
-                          x
-                        </button>
+                    {src === 'chesscom' ? 'C.com' : src.charAt(0).toUpperCase() + src.slice(1)}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="game-list">
+              {games.length === 0 ? (
+                <div className="empty-state">
+                  <h3>Library is empty</h3>
+                  <p>Sync your Chess.com or Lichess games, or drop in a PGN file.</p>
+                  <button type="button" className="btn btn-ghost" onClick={() => setShowImport(true)}>
+                    Import games
+                  </button>
+                </div>
+              ) : (
+                games.map((g) => {
+                  const active = g.id === selectedGameId
+                  return (
+                    <div
+                      key={g.id}
+                      className={`game-item ${active ? 'active' : ''}`}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => void loadGame(g.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') void loadGame(g.id)
+                      }}
+                    >
+                      <div className="game-item-top">
+                        <span className="game-players">
+                          {g.white_player} vs {g.black_player}
+                        </span>
+                        <span className="game-result">{g.result}</span>
+                      </div>
+                      <div className="game-item-meta">
+                        <span className="game-opening">
+                          {g.opening_name || formatShortDate(g.played_at) || g.source}
+                        </span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                          {g.white_accuracy !== null && g.white_accuracy !== undefined ? (
+                            <span className="game-acc-badge">
+                              {g.white_accuracy.toFixed(0)}/{g.black_accuracy?.toFixed(0)}
+                            </span>
+                          ) : (
+                            <span className="game-acc-badge unreviewed">New</span>
+                          )}
+                          <button
+                            type="button"
+                            className="btn-subtle"
+                            style={{ padding: '0 4px', fontSize: 11, borderRadius: 4 }}
+                            title="Delete game"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              void handleDeleteGame(g.id)
+                            }}
+                          >
+                            x
+                          </button>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                )
-              })
-            )}
-          </div>
-        </aside>
+                  )
+                })
+              )}
+            </div>
+          </aside>
 
-        <ChessBoardPanel
-          fen={activeFen}
-          lastMove={activeLastMove}
-          arrows={arrows}
-          orientation={orientation}
-          evalCp={activeEval.cp}
-          evalMate={activeEval.mate}
-          gradeBadge={gradeBadge}
-          whitePlayer={{
-            name: detail?.game.white_player ?? 'White',
-            elo: detail?.game.white_elo ?? null,
-            clock: clocks.white,
-            accuracy: detail?.review ? detail.review.white_accuracy : null,
-            color: 'white',
-          }}
-          blackPlayer={{
-            name: detail?.game.black_player ?? 'Black',
-            elo: detail?.game.black_elo ?? null,
-            clock: clocks.black,
-            accuracy: detail?.review ? detail.review.black_accuracy : null,
-            color: 'black',
-          }}
-          isExploring={exploration !== null}
-          canPrev={exploration ? exploration.index >= 0 : currentPly > 0}
-          canNext={exploration ? exploration.index < exploration.fens.length - 1 : currentPly < maxPly}
-          onUserMove={handleUserMove}
-          onFirst={handleStepFirst}
-          onPrev={handleStepPrev}
-          onNext={handleStepNext}
-          onLast={handleStepLast}
-          onFlip={() => setOrientation((o) => (o === 'white' ? 'black' : 'white'))}
-          onExitVariation={() => setExploration(null)}
-        />
+          <ChessBoardPanel
+            fen={activeFen}
+            lastMove={activeLastMove}
+            arrows={arrows}
+            orientation={orientation}
+            evalCp={activeEval.cp}
+            evalMate={activeEval.mate}
+            gradeBadge={gradeBadge}
+            whitePlayer={{
+              name: detail?.game.white_player ?? 'White',
+              elo: detail?.game.white_elo ?? null,
+              clock: clocks.white,
+              accuracy: detail?.review ? detail.review.white_accuracy : null,
+              color: 'white',
+            }}
+            blackPlayer={{
+              name: detail?.game.black_player ?? 'Black',
+              elo: detail?.game.black_elo ?? null,
+              clock: clocks.black,
+              accuracy: detail?.review ? detail.review.black_accuracy : null,
+              color: 'black',
+            }}
+            isExploring={exploration !== null}
+            canPrev={exploration ? exploration.index >= 0 : currentPly > 0}
+            canNext={exploration ? exploration.index < exploration.fens.length - 1 : currentPly < maxPly}
+            onUserMove={handleUserMove}
+            onFirst={handleStepFirst}
+            onPrev={handleStepPrev}
+            onNext={handleStepNext}
+            onLast={handleStepLast}
+            onFlip={() => setOrientation((o) => (o === 'white' ? 'black' : 'white'))}
+            onExitVariation={() => setExploration(null)}
+          />
 
-        <ReviewPanel
-          activeTab={activeTab}
-          onTabChange={setActiveTab}
-          hasGame={detail !== null}
-          baseMoves={detail?.moves ?? []}
-          review={detail?.review ?? null}
-          currentPly={currentPly}
-          activeFen={activeFen}
-          engineAvailable={Boolean(engine?.available)}
-          reviewDepth={reviewDepth}
-          onReviewDepthChange={setReviewDepth}
-          isReviewing={isReviewing}
-          reviewProgress={reviewProgress}
-          reviewError={reviewError}
-          onRunReview={() => void handleRunReview()}
-          isDeepReviewing={isDeepReviewing}
-          deepReviewProgress={deepReviewProgress}
-          onRunDeepReview={() => void handleRunDeepReview()}
-          onSelectPly={(ply) => {
-            setExploration(null)
-            setCurrentPly(ply)
-          }}
-          onExploreLine={handleExploreLine}
-          deepTargetDepth={deepTargetDepth}
-          deepMultipv={deepMultipv}
-          deepRunning={deepRunning}
-          deepSnapshot={deepSnapshot}
-          deepError={deepError}
-          onDeepTargetDepthChange={setDeepTargetDepth}
-          onDeepMultipvChange={setDeepMultipv}
-          onToggleDeepDive={handleToggleDeepDive}
-          onHoverPvArrow={setHoverArrowUci}
-        />
-      </main>
+          <ReviewPanel
+            activeTab={activeTab}
+            onTabChange={setActiveTab}
+            hasGame={detail !== null}
+            baseMoves={detail?.moves ?? []}
+            review={detail?.review ?? null}
+            currentPly={currentPly}
+            activeFen={activeFen}
+            engineAvailable={Boolean(engine?.available)}
+            reviewDepth={reviewDepth}
+            onReviewDepthChange={setReviewDepth}
+            isReviewing={isReviewing}
+            reviewProgress={reviewProgress}
+            reviewError={reviewError}
+            onRunReview={() => void handleRunReview()}
+            isDeepReviewing={isDeepReviewing}
+            deepReviewProgress={deepReviewProgress}
+            onRunDeepReview={() => void handleRunDeepReview()}
+            onSelectPly={(ply) => {
+              setExploration(null)
+              setCurrentPly(ply)
+            }}
+            onExploreLine={handleExploreLine}
+            deepTargetDepth={deepTargetDepth}
+            deepMultipv={deepMultipv}
+            deepRunning={deepRunning}
+            deepSnapshot={deepSnapshot}
+            deepError={deepError}
+            onDeepTargetDepthChange={setDeepTargetDepth}
+            onDeepMultipvChange={setDeepMultipv}
+            onToggleDeepDive={handleToggleDeepDive}
+            onHoverPvArrow={setHoverArrowUci}
+            llmEnabled={settings.llm_enabled}
+            narratingPly={narratingPly}
+            onNarrateMove={(ply) => void handleNarrateMove(ply)}
+            onSparHere={handleSparPosition}
+          />
+        </main>
+      )}
 
       {showImport && (
         <ImportModal

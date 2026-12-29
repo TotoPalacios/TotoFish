@@ -8,9 +8,14 @@ import webbrowser
 import uvicorn
 
 from totofish import __version__
+from totofish.analysis.drills import extract_drills_from_review
+from totofish.analysis.explainer import RuleBasedExplainer
+from totofish.analysis.openings import OpeningBook
+from totofish.analysis.reviewer import review_game
 from totofish.config import AppPaths, EngineSettings
 from totofish.db.store import Store
 from totofish.engine.installer import detect_stockfish, install_stockfish, verify_stockfish
+from totofish.engine.uci import StockfishService
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
@@ -73,6 +78,44 @@ def cmd_doctor(_: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_batch_review(args: argparse.Namespace) -> int:
+    paths = AppPaths.default()
+    paths.ensure_dirs()
+    store = Store(paths.db_path)
+    settings = EngineSettings.from_dict(store.get_settings())
+    engine = StockfishService(settings, paths.bin_dir)
+    depth = args.depth or settings.review_depth
+    try:
+        games = store.list_unreviewed_games(limit=args.limit, player=args.player)
+        if not games:
+            print("No unreviewed games found.")
+            return 0
+        print(f"Reviewing {len(games)} game(s) at depth {depth}...")
+        openings = OpeningBook.default()
+        explainer = RuleBasedExplainer()
+        drills_created = 0
+        for idx, game in enumerate(games, start=1):
+            label = f"{game['white_player']} vs {game['black_player']}"
+            meta, moves = review_game(game, engine, openings, explainer, depth=depth)
+            store.save_review(game["id"], meta, moves)
+            saved = store.get_latest_review(game["id"])
+            if saved:
+                for drill in extract_drills_from_review(game, saved, player=args.player):
+                    _, is_new = store.upsert_drill(drill)
+                    if is_new:
+                        drills_created += 1
+            print(
+                f"[{idx}/{len(games)}] {label} - "
+                f"W {meta['white_accuracy']:.1f}% / B {meta['black_accuracy']:.1f}% "
+                f"({meta['eco'] or '-'} {meta['opening_name'] or ''})"
+            )
+        print(f"Done. Created {drills_created} new drill(s).")
+        return 0
+    finally:
+        engine.close()
+        store.close()
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="totofish", description="Local-first native Stockfish chess suite")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -88,6 +131,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     doctor = sub.add_parser("doctor", help="Check local data directory and Stockfish status")
     doctor.set_defaults(func=cmd_doctor)
+
+    batch = sub.add_parser("batch-review", help="Review unreviewed games and extract blunder drills")
+    batch.add_argument("--limit", type=int, default=50)
+    batch.add_argument("--depth", type=int, default=None)
+    batch.add_argument("--player", default=None)
+    batch.set_defaults(func=cmd_batch_review)
     return parser
 
 
