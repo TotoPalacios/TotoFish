@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -66,6 +66,7 @@ CREATE TABLE IF NOT EXISTS move_reviews (
     uci TEXT NOT NULL,
     fen_before TEXT NOT NULL,
     fen_after TEXT NOT NULL,
+    fen_key TEXT,
     clock_seconds REAL,
     time_spent_seconds REAL,
     eval_before_cp INTEGER,
@@ -140,6 +141,9 @@ CREATE TABLE IF NOT EXISTS woodpecker_cycles (
     failed_count INTEGER NOT NULL DEFAULT 0,
     total_elapsed_ms INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'active',
+    theme_tag TEXT,
+    color_filter TEXT,
+    min_pv_gap REAL,
     created_at TEXT NOT NULL,
     completed_at TEXT
 );
@@ -156,6 +160,36 @@ CREATE TABLE IF NOT EXISTS drill_attempts (
 
 CREATE INDEX IF NOT EXISTS idx_drill_attempts_drill ON drill_attempts(drill_id, id DESC);
 
+CREATE TABLE IF NOT EXISTS repertoires (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    color TEXT NOT NULL,
+    root_fen TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS repertoire_nodes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repertoire_id INTEGER NOT NULL REFERENCES repertoires(id) ON DELETE CASCADE,
+    fen_key TEXT NOT NULL,
+    fen TEXT NOT NULL,
+    move_uci TEXT NOT NULL,
+    move_san TEXT NOT NULL,
+    next_fen TEXT NOT NULL,
+    comment TEXT NOT NULL DEFAULT '',
+    reps INTEGER NOT NULL DEFAULT 0,
+    interval_days REAL NOT NULL DEFAULT 0,
+    ease_factor REAL NOT NULL DEFAULT 2.5,
+    lapses INTEGER NOT NULL DEFAULT 0,
+    due_at TEXT,
+    last_reviewed_at TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE(repertoire_id, fen_key, move_uci)
+);
+
+CREATE INDEX IF NOT EXISTS idx_rep_nodes_lookup ON repertoire_nodes(repertoire_id, fen_key);
+CREATE INDEX IF NOT EXISTS idx_rep_nodes_due ON repertoire_nodes(repertoire_id, due_at);
+
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value_json TEXT NOT NULL,
@@ -171,6 +205,16 @@ DRILL_MIGRATION_COLUMNS = (
     ("classification", "TEXT"),
     ("headline", "TEXT"),
     ("last_reviewed_at", "TEXT"),
+)
+
+MOVE_REVIEW_MIGRATION_COLUMNS = (
+    ("fen_key", "TEXT"),
+)
+
+WOODPECKER_MIGRATION_COLUMNS = (
+    ("theme_tag", "TEXT"),
+    ("color_filter", "TEXT"),
+    ("min_pv_gap", "REAL"),
 )
 
 
@@ -220,6 +264,7 @@ def _move_params(review_id: int, game_id: int, move: dict[str, Any]) -> tuple[An
         move["uci"],
         move["fen_before"],
         move["fen_after"],
+        normalize_fen_key(move["fen_before"]),
         move.get("clock_seconds"),
         move.get("time_spent_seconds"),
         move.get("eval_before_cp"),
@@ -245,7 +290,7 @@ def _move_params(review_id: int, game_id: int, move: dict[str, Any]) -> tuple[An
 
 
 class Store:
-    """Thread-safe SQLite store for games, reviews, deep evaluations, drills, and settings."""
+    """Thread-safe SQLite store for games, reviews, deep evaluations, drills, repertoires, and settings."""
 
     def __init__(self, db_path: Path) -> None:
         self.db_path = Path(db_path)
@@ -259,6 +304,12 @@ class Store:
             self._conn.executescript(SCHEMA_SQL)
             for col, col_def in DRILL_MIGRATION_COLUMNS:
                 self._ensure_column("drills", col, col_def)
+            for col, col_def in MOVE_REVIEW_MIGRATION_COLUMNS:
+                self._ensure_column("move_reviews", col, col_def)
+            for col, col_def in WOODPECKER_MIGRATION_COLUMNS:
+                self._ensure_column("woodpecker_cycles", col, col_def)
+            self._conn.execute("CREATE INDEX IF NOT EXISTS idx_move_reviews_fen_key ON move_reviews(fen_key)")
+            self._backfill_move_fen_keys()
             self._conn.commit()
 
     def _ensure_column(self, table: str, col: str, col_def: str) -> None:
@@ -268,6 +319,17 @@ class Store:
         }
         if col not in cols:
             self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {col_def}")
+
+    def _backfill_move_fen_keys(self) -> None:
+        missing = self._conn.execute(
+            "SELECT id, fen_before FROM move_reviews WHERE fen_key IS NULL OR fen_key = ''"
+        ).fetchall()
+        if not missing:
+            return
+        self._conn.executemany(
+            "UPDATE move_reviews SET fen_key = ? WHERE id = ?",
+            [(normalize_fen_key(r["fen_before"]), r["id"]) for r in missing],
+        )
 
     def close(self) -> None:
         with self._lock:
@@ -452,7 +514,8 @@ class Store:
                 f"""
                 SELECT g.*, r.id AS review_id, r.book_ply, r.eco AS review_eco,
                        r.opening_name AS review_opening_name,
-                       r.white_accuracy, r.black_accuracy, r.white_acpl, r.black_acpl
+                       r.white_accuracy, r.black_accuracy, r.white_acpl, r.black_acpl,
+                       r.summary_json
                 FROM games g
                 INNER JOIN reviews r ON r.id = (
                     SELECT r2.id FROM reviews r2 WHERE r2.game_id = g.id ORDER BY r2.id DESC LIMIT 1
@@ -489,6 +552,7 @@ class Store:
             b_acc = game.pop("black_accuracy", None)
             w_acpl = game.pop("white_acpl", None)
             b_acpl = game.pop("black_acpl", None)
+            summary = json.loads(game.pop("summary_json", "{}") or "{}")
             bundles.append({
                 "game": game,
                 "review": {
@@ -500,10 +564,86 @@ class Store:
                     "black_accuracy": b_acc,
                     "white_acpl": w_acpl,
                     "black_acpl": b_acpl,
+                    "summary": summary,
                 },
                 "moves": moves_by_review.get(rid, []),
             })
         return total_games, bundles
+
+    def search_personal_position(
+        self,
+        fen_key: str,
+        player: str | None = None,
+        limit_games: int = 8,
+    ) -> dict[str, Any]:
+        clauses = ["m.fen_key = ?"]
+        params: list[Any] = [fen_key]
+        if player:
+            handle = player.strip().lower()
+            clauses.append("(LOWER(g.white_player) = ? OR LOWER(g.black_player) = ?)")
+            params.extend([handle, handle])
+
+        where = " AND ".join(clauses)
+        agg_sql = f"""
+            SELECT
+                m.uci,
+                m.san,
+                COUNT(*) AS games,
+                SUM(CASE WHEN g.result = '1-0' THEN 1 ELSE 0 END) AS white_wins,
+                SUM(CASE WHEN g.result = '1/2-1/2' THEN 1 ELSE 0 END) AS draws,
+                SUM(CASE WHEN g.result = '0-1' THEN 1 ELSE 0 END) AS black_wins,
+                AVG(m.move_accuracy) AS avg_accuracy
+            FROM move_reviews m
+            INNER JOIN reviews r ON r.id = m.review_id
+            INNER JOIN games g ON g.id = m.game_id
+            WHERE {where}
+              AND r.id = (SELECT r2.id FROM reviews r2 WHERE r2.game_id = g.id ORDER BY r2.id DESC LIMIT 1)
+            GROUP BY m.uci, m.san
+            ORDER BY games DESC, avg_accuracy DESC
+        """
+        recent_sql = f"""
+            SELECT
+                g.id AS game_id,
+                m.ply,
+                m.san,
+                g.white_player,
+                g.black_player,
+                g.result,
+                g.played_at
+            FROM move_reviews m
+            INNER JOIN reviews r ON r.id = m.review_id
+            INNER JOIN games g ON g.id = m.game_id
+            WHERE {where}
+              AND r.id = (SELECT r2.id FROM reviews r2 WHERE r2.game_id = g.id ORDER BY r2.id DESC LIMIT 1)
+            ORDER BY COALESCE(g.played_at, g.created_at) DESC, g.id DESC
+            LIMIT ?
+        """
+        with self._lock:
+            move_rows = self._conn.execute(agg_sql, params).fetchall()
+            game_rows = self._conn.execute(recent_sql, [*params, limit_games]).fetchall()
+
+        moves = [
+            {
+                "uci": r["uci"],
+                "san": r["san"],
+                "white": int(r["white_wins"] or 0),
+                "draws": int(r["draws"] or 0),
+                "black": int(r["black_wins"] or 0),
+                "total": int(r["games"] or 0),
+                "avg_accuracy": round(float(r["avg_accuracy"] or 0.0), 1),
+            }
+            for r in move_rows
+        ]
+        total_w = sum(m["white"] for m in moves)
+        total_d = sum(m["draws"] for m in moves)
+        total_b = sum(m["black"] for m in moves)
+        return {
+            "white": total_w,
+            "draws": total_d,
+            "black": total_b,
+            "moves": moves,
+            "recent_games": [dict(r) for r in game_rows],
+        }
 
     def get_game(self, game_id: int) -> dict[str, Any] | None:
         with self._lock:
@@ -555,13 +695,13 @@ class Store:
                 """
                 INSERT INTO move_reviews (
                     review_id, game_id, ply, move_number, color, san, uci,
-                    fen_before, fen_after, clock_seconds, time_spent_seconds,
+                    fen_before, fen_after, fen_key, clock_seconds, time_spent_seconds,
                     eval_before_cp, mate_before, eval_after_cp, mate_after,
                     win_pct_before, win_pct_after, win_loss, move_accuracy,
                     best_uci, best_san, second_best_uci, second_best_win_pct,
                     best_pv_json, played_pv_json, classification, headline,
                     explanation, tactical_tags_json, analyzed_depth
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [_move_params(review_id, game_id, m) for m in moves],
             )
@@ -789,6 +929,8 @@ class Store:
         player: str | None = None,
         due_only: bool = False,
         tag: str | None = None,
+        color: str | None = None,
+        min_pv_gap: float | None = None,
         limit: int = 200,
     ) -> list[dict[str, Any]]:
         clauses: list[str] = []
@@ -800,12 +942,18 @@ class Store:
                 "(d.player_color = 'black' AND LOWER(g.black_player) = ?))"
             )
             params.extend([handle, handle])
+        if color in ("white", "black"):
+            clauses.append("d.player_color = ?")
+            params.append(color)
         if due_only:
             clauses.append("(d.due_at IS NULL OR d.due_at <= ?)")
             params.append(_utc_now())
         if tag:
             clauses.append("d.tactical_tags_json LIKE ?")
             params.append(f'%"{tag.strip()}"%')
+        if min_pv_gap is not None:
+            clauses.append("COALESCE(d.pv_gap_win, 0) >= ?")
+            params.append(float(min_pv_gap))
 
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         sql = f"""
@@ -876,17 +1024,34 @@ class Store:
             self._conn.commit()
         return self.get_drill(drill_id)
 
-    def create_woodpecker_cycle(self, name: str, drill_ids: list[int], cycle_number: int = 1) -> dict[str, Any]:
+    def create_woodpecker_cycle(
+        self,
+        name: str,
+        drill_ids: list[int],
+        cycle_number: int = 1,
+        theme_tag: str | None = None,
+        color_filter: str | None = None,
+        min_pv_gap: float | None = None,
+    ) -> dict[str, Any]:
         now = _utc_now()
         with self._lock:
             cur = self._conn.execute(
                 """
                 INSERT INTO woodpecker_cycles (
                     name, cycle_number, drill_ids_json, current_index,
-                    solved_count, failed_count, total_elapsed_ms, status, created_at
-                ) VALUES (?, ?, ?, 0, 0, 0, 0, 'active', ?)
+                    solved_count, failed_count, total_elapsed_ms, status,
+                    theme_tag, color_filter, min_pv_gap, created_at
+                ) VALUES (?, ?, ?, 0, 0, 0, 0, 'active', ?, ?, ?, ?)
                 """,
-                (name.strip() or "Woodpecker Set", cycle_number, json.dumps(drill_ids), now),
+                (
+                    name.strip() or "Woodpecker Set",
+                    cycle_number,
+                    json.dumps(drill_ids),
+                    theme_tag or None,
+                    color_filter or None,
+                    min_pv_gap,
+                    now,
+                ),
             )
             self._conn.commit()
             row = self._conn.execute(
@@ -948,6 +1113,9 @@ class Store:
             name=prev["name"],
             drill_ids=prev["drill_ids"],
             cycle_number=int(prev["cycle_number"]) + 1,
+            theme_tag=prev.get("theme_tag"),
+            color_filter=prev.get("color_filter"),
+            min_pv_gap=prev.get("min_pv_gap"),
         )
 
     def delete_woodpecker_cycle(self, cycle_id: int) -> bool:
@@ -955,6 +1123,230 @@ class Store:
             cur = self._conn.execute("DELETE FROM woodpecker_cycles WHERE id = ?", (cycle_id,))
             self._conn.commit()
             return cur.rowcount > 0
+
+    # repertoires (transposition-aware via fen_key)
+    def list_repertoires(self) -> list[dict[str, Any]]:
+        now = _utc_now()
+        sql = """
+            SELECT
+                r.*,
+                (SELECT COUNT(*) FROM repertoire_nodes n WHERE n.repertoire_id = r.id) AS node_count,
+                (
+                    SELECT COUNT(*) FROM repertoire_nodes n
+                    WHERE n.repertoire_id = r.id AND (n.due_at IS NULL OR n.due_at <= ?)
+                ) AS due_count
+            FROM repertoires r
+            ORDER BY r.id DESC
+        """
+        with self._lock:
+            rows = self._conn.execute(sql, (now,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def create_repertoire(self, name: str, color: str, root_fen: str) -> dict[str, Any]:
+        norm_color = "black" if color == "black" else "white"
+        now = _utc_now()
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO repertoires (name, color, root_fen, created_at) VALUES (?, ?, ?, ?)",
+                (name.strip() or "New Repertoire", norm_color, root_fen, now),
+            )
+            self._conn.commit()
+            row = self._conn.execute("SELECT * FROM repertoires WHERE id = ?", (cur.lastrowid,)).fetchone()
+        data = dict(row)
+        data["node_count"] = 0
+        data["due_count"] = 0
+        return data
+
+    def get_repertoire(self, rep_id: int) -> dict[str, Any] | None:
+        now = _utc_now()
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT
+                    r.*,
+                    (SELECT COUNT(*) FROM repertoire_nodes n WHERE n.repertoire_id = r.id) AS node_count,
+                    (
+                        SELECT COUNT(*) FROM repertoire_nodes n
+                        WHERE n.repertoire_id = r.id AND (n.due_at IS NULL OR n.due_at <= ?)
+                    ) AS due_count
+                FROM repertoires r
+                WHERE r.id = ?
+                """,
+                (now, rep_id),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def delete_repertoire(self, rep_id: int) -> bool:
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM repertoires WHERE id = ?", (rep_id,))
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def upsert_repertoire_node(
+        self,
+        repertoire_id: int,
+        fen: str,
+        move_uci: str,
+        move_san: str,
+        next_fen: str,
+        comment: str = "",
+    ) -> tuple[dict[str, Any], bool]:
+        fen_key = normalize_fen_key(fen)
+        now = _utc_now()
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT * FROM repertoire_nodes WHERE repertoire_id = ? AND fen_key = ? AND move_uci = ?",
+                (repertoire_id, fen_key, move_uci),
+            ).fetchone()
+            if existing:
+                if comment and comment != existing["comment"]:
+                    self._conn.execute(
+                        "UPDATE repertoire_nodes SET comment = ? WHERE id = ?",
+                        (comment, existing["id"]),
+                    )
+                    self._conn.commit()
+                    existing = self._conn.execute(
+                        "SELECT * FROM repertoire_nodes WHERE id = ?",
+                        (existing["id"],),
+                    ).fetchone()
+                return dict(existing), False
+            cur = self._conn.execute(
+                """
+                INSERT INTO repertoire_nodes (
+                    repertoire_id, fen_key, fen, move_uci, move_san,
+                    next_fen, comment, due_at, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (repertoire_id, fen_key, fen, move_uci, move_san, next_fen, comment or "", now, now),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT * FROM repertoire_nodes WHERE id = ?",
+                (cur.lastrowid,),
+            ).fetchone()
+        return dict(row), True
+
+    def list_repertoire_nodes(self, rep_id: int, fen_key: str | None = None) -> list[dict[str, Any]]:
+        with self._lock:
+            if fen_key:
+                rows = self._conn.execute(
+                    "SELECT * FROM repertoire_nodes WHERE repertoire_id = ? AND fen_key = ? ORDER BY id ASC",
+                    (rep_id, fen_key),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM repertoire_nodes WHERE repertoire_id = ? ORDER BY id ASC",
+                    (rep_id,),
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_repertoire_node(self, rep_id: int, node_id: int) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM repertoire_nodes WHERE repertoire_id = ? AND id = ?",
+                (rep_id, node_id),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def list_due_repertoire_nodes(self, rep_id: int, limit: int = 100) -> list[dict[str, Any]]:
+        now = _utc_now()
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM repertoire_nodes
+                WHERE repertoire_id = ? AND (due_at IS NULL OR due_at <= ?)
+                ORDER BY COALESCE(due_at, created_at) ASC, id ASC
+                LIMIT ?
+                """,
+                (rep_id, now, limit),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_repertoire_node(self, rep_id: int, node_id: int) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM repertoire_nodes WHERE repertoire_id = ? AND id = ?",
+                (rep_id, node_id),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def update_repertoire_node_srs(self, node_id: int, srs_fields: dict[str, Any]) -> dict[str, Any] | None:
+        now = _utc_now()
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE repertoire_nodes SET
+                    due_at = ?, interval_days = ?, ease_factor = ?,
+                    reps = ?, lapses = ?, last_reviewed_at = ?
+                WHERE id = ?
+                """,
+                (
+                    srs_fields["due_at"],
+                    srs_fields["interval_days"],
+                    srs_fields["ease_factor"],
+                    srs_fields["reps"],
+                    srs_fields["lapses"],
+                    now,
+                    node_id,
+                ),
+            )
+            self._conn.commit()
+            row = self._conn.execute("SELECT * FROM repertoire_nodes WHERE id = ?", (node_id,)).fetchone()
+        return dict(row) if row else None
+
+    def get_activity_summary(self) -> dict[str, Any]:
+        today = datetime.now(timezone.utc).date()
+        now_iso = _utc_now()
+        with self._lock:
+            active_dates: set[str] = set()
+            for query in (
+                "SELECT DISTINCT SUBSTR(created_at, 1, 10) AS d FROM reviews",
+                "SELECT DISTINCT SUBSTR(created_at, 1, 10) AS d FROM drill_attempts",
+                "SELECT DISTINCT SUBSTR(last_reviewed_at, 1, 10) AS d FROM repertoire_nodes WHERE last_reviewed_at IS NOT NULL",
+            ):
+                for row in self._conn.execute(query).fetchall():
+                    if row["d"]:
+                        active_dates.add(row["d"])
+
+            due_drills = int(
+                self._conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM drills WHERE due_at IS NULL OR due_at <= ?",
+                    (now_iso,),
+                ).fetchone()["cnt"]
+            )
+            due_rep = int(
+                self._conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM repertoire_nodes WHERE due_at IS NULL OR due_at <= ?",
+                    (now_iso,),
+                ).fetchone()["cnt"]
+            )
+
+        streak = 0
+        cursor = today
+        # allow continuing yesterday's streak before today's first session
+        if cursor.isoformat() not in active_dates and (cursor - timedelta(days=1)).isoformat() in active_dates:
+            cursor -= timedelta(days=1)
+        while cursor.isoformat() in active_dates:
+            streak += 1
+            cursor -= timedelta(days=1)
+
+        days = []
+        for offset in range(6, -1, -1):
+            day = today - timedelta(days=offset)
+            iso = day.isoformat()
+            days.append({
+                "date": iso,
+                "label": day.strftime("%a")[0],
+                "active": iso in active_dates,
+            })
+
+        return {
+            "streak": streak,
+            "days": days,
+            "due_drills": due_drills,
+            "due_repertoire_nodes": due_rep,
+        }
 
     def get_settings(self) -> dict[str, Any]:
         with self._lock:

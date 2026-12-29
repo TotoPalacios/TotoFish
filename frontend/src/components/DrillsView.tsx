@@ -18,6 +18,7 @@ import type {
   BlownWin,
   DrillItem,
   WoodpeckerCycle,
+  WoodpeckerGroup,
 } from '../types'
 import {
   GRADE_META,
@@ -27,6 +28,7 @@ import {
   splitUci,
   turnFromFen,
 } from '../utils/chess'
+import { playCorrect, playMoveBySan, playWrong } from '../utils/sound'
 
 export type DrillsSubTab = 'srs' | 'woodpecker' | 'sparring'
 
@@ -70,6 +72,7 @@ export function DrillsView({
   const [dueOnly, setDueOnly] = useState(false)
   const [tagFilter, setTagFilter] = useState('')
   const [srsIndex, setSrsIndex] = useState(0)
+  const [autoAdvance, setAutoAdvance] = useState(true)
   const [generating, setGenerating] = useState(false)
   const [drillBanner, setDrillBanner] = useState<{ kind: 'neutral' | 'ok' | 'bad'; text: string } | null>(null)
   const [drillFen, setDrillFen] = useState(STARTING_FEN)
@@ -82,10 +85,14 @@ export function DrillsView({
 
   // woodpecker state
   const [cycles, setCycles] = useState<WoodpeckerCycle[]>([])
+  const [groups, setGroups] = useState<WoodpeckerGroup[]>([])
   const [activeCycle, setActiveCycle] = useState<WoodpeckerCycle | null>(null)
   const [cycleDrills, setCycleDrills] = useState<DrillItem[]>([])
   const [newSetName, setNewSetName] = useState('Blunder Cycle')
   const [newSetSize, setNewSetSize] = useState(10)
+  const [newSetTag, setNewSetTag] = useState('')
+  const [newSetColor, setNewSetColor] = useState<'all' | 'white' | 'black'>('all')
+  const [newSetMinGap, setNewSetMinGap] = useState(8)
 
   // sparring state
   const [sparStartFen, setSparStartFen] = useState(sparringSeed?.fen || STARTING_FEN)
@@ -134,6 +141,7 @@ export function DrillsView({
     try {
       const res = await listWoodpeckerCycles()
       setCycles(res.cycles)
+      setGroups(res.groups ?? [])
     } catch {
       // ignore
     }
@@ -205,6 +213,9 @@ export function DrillsView({
         void loadCycles()
       } else {
         setDrills((prev) => prev.map((d) => (d.id === res.drill.id ? res.drill : d)))
+        if (autoAdvance && solved && srsIndex < drills.length - 1) {
+          window.setTimeout(() => setSrsIndex((i) => Math.min(drills.length - 1, i + 1)), 650)
+        }
       }
     } catch {
       // ignore network glitches on attempt recording
@@ -230,7 +241,6 @@ export function DrillsView({
       let nextLast = splitUci(playedUci)
       let nextStep = drillPvStep + 1
 
-      // auto-play opponent's reply in multi-ply PV lines when present
       if (nextStep < activeDrill.solution_pv.length && nextStep === 1) {
         const replyUci = activeDrill.solution_pv[nextStep]
         try {
@@ -245,7 +255,7 @@ export function DrillsView({
             nextStep += 1
           }
         } catch {
-          // stop sequence cleanly if reply is not applicable
+          // stop cleanly if reply is not applicable
         }
       }
 
@@ -256,6 +266,7 @@ export function DrillsView({
 
       const finished = nextStep >= Math.min(activeDrill.solution_pv.length, 3) || nextStep === 1
       if (finished) {
+        playCorrect()
         setDrillSolved(true)
         setDrillBanner({
           kind: 'ok',
@@ -263,12 +274,14 @@ export function DrillsView({
         })
         void recordDrillResult(!drillFailedOnce)
       } else {
+        playMoveBySan(move.san)
         setDrillBanner({
           kind: 'neutral',
           text: 'Good move. Find the follow-up.',
         })
       }
     } else {
+      playWrong()
       setDrillFailedOnce(true)
       setDrillBanner({
         kind: 'bad',
@@ -302,7 +315,13 @@ export function DrillsView({
 
   const handleCreateCycle = async () => {
     try {
-      const res = await createWoodpeckerCycle({ name: newSetName.trim() || 'Blunder Cycle', size: newSetSize })
+      const res = await createWoodpeckerCycle({
+        name: newSetName.trim() || 'Blunder Cycle',
+        size: newSetSize,
+        tag: newSetTag || undefined,
+        color: newSetColor === 'all' ? undefined : newSetColor,
+        min_pv_gap_win: newSetMinGap,
+      })
       await loadCycles()
       await handleOpenCycle(res.cycle.id)
     } catch (err) {
@@ -336,7 +355,6 @@ export function DrillsView({
     }
   }
 
-  // sparring helpers
   const triggerEngineReply = useCallback(
     async (fen: string) => {
       if (!engineAvailable) return
@@ -350,6 +368,7 @@ export function DrillsView({
           use_custom_engine: sparUseCustom,
         })
         if (res.uci && res.san) {
+          playMoveBySan(res.san)
           setSparHistory((prev) => [...prev, { fen: res.fen_after, san: res.san!, uci: res.uci! }])
           setSparFen(res.fen_after)
         }
@@ -383,6 +402,7 @@ export function DrillsView({
       return
     }
     if (!move) return
+    playMoveBySan(move.san)
     const nextFen = chess.fen()
     setSparHistory((prev) => [...prev, { fen: nextFen, san: move.san, uci: `${from}${to}${promotion || ''}` }])
     setSparFen(nextFen)
@@ -415,6 +435,73 @@ export function DrillsView({
     setSparFen(nextHist.length ? nextHist[nextHist.length - 1].fen : sparStartFen)
     setSparGameOver(false)
     setSparStatus('Undid last turn.')
+  }
+
+  const renderGroupChart = (group: WoodpeckerGroup) => {
+    if (group.cycles.length < 1) return null
+    const w = 320
+    const h = 84
+    const pad = 18
+    const pts = group.cycles
+    const xStep = pts.length > 1 ? (w - pad * 2) / (pts.length - 1) : 0
+    const accLine = pts
+      .map((c, i) => {
+        const x = pts.length > 1 ? pad + i * xStep : w / 2
+        const y = h - pad - (Math.max(0, Math.min(100, c.accuracy_pct)) / 100) * (h - pad * 2)
+        return `${i === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`
+      })
+      .join(' ')
+
+    return (
+      <div key={group.name} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <div className="telemetry-strip">
+          <strong style={{ color: 'var(--text-primary)', fontSize: 12 }}>
+            {group.name}
+            {group.theme_tag ? ` (${group.theme_tag.replace('_', ' ')})` : ''}
+          </strong>
+          <span>{group.cycles.length} cycle{group.cycles.length === 1 ? '' : 's'}</span>
+        </div>
+        {pts.length >= 2 && (
+          <svg className="wp-chart" viewBox={`0 0 ${w} ${h}`} aria-label={`${group.name} accuracy progression`}>
+            <rect x="0" y="0" width={w} height={h} rx="5" fill="#0f141b" />
+            <path d={accLine} fill="none" stroke="#4ade80" strokeWidth="2" />
+            {pts.map((c, i) => {
+              const x = pad + i * xStep
+              const y = h - pad - (Math.max(0, Math.min(100, c.accuracy_pct)) / 100) * (h - pad * 2)
+              return (
+                <circle key={c.id} cx={x} cy={y} r="3.5" fill="#4ade80" stroke="#0d1117" strokeWidth="1.2">
+                  <title>{`Cycle ${c.cycle_number}: ${c.accuracy_pct}% (${c.sec_per_puzzle}s/puzzle)`}</title>
+                </circle>
+              )
+            })}
+          </svg>
+        )}
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th>Cycle</th>
+              <th>Acc</th>
+              <th>Time</th>
+              <th>Sec/P</th>
+              <th>Speedup</th>
+            </tr>
+          </thead>
+          <tbody>
+            {pts.map((c) => (
+              <tr key={c.id}>
+                <td className="mono">#{c.cycle_number}</td>
+                <td className="mono">{c.accuracy_pct.toFixed(0)}%</td>
+                <td className="mono">{formatMs(c.total_elapsed_ms)}</td>
+                <td className="mono">{c.sec_per_puzzle.toFixed(1)}s</td>
+                <td className="mono" style={{ color: c.speedup_pct > 0 ? '#4ade80' : 'var(--text-muted)' }}>
+                  {c.speedup_pct > 0 ? `+${c.speedup_pct.toFixed(0)}%` : '-'}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    )
   }
 
   const drillArrows = useMemo<DrawShape[]>(() => {
@@ -682,13 +769,21 @@ export function DrillsView({
                       </button>
                     </div>
                     <div className="diag-filters">
-                      <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12 }}>
                         <input
                           type="checkbox"
                           checked={dueOnly}
                           onChange={(e) => setDueOnly(e.target.checked)}
                         />
                         Due only
+                      </label>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12 }}>
+                        <input
+                          type="checkbox"
+                          checked={autoAdvance}
+                          onChange={(e) => setAutoAdvance(e.target.checked)}
+                        />
+                        Auto-next
                       </label>
                       <select
                         className="select-compact"
@@ -793,22 +888,59 @@ export function DrillsView({
                 <>
                   <div className="summary-section">
                     <h4>New Woodpecker set</h4>
+                    <input
+                      className="search-input"
+                      value={newSetName}
+                      onChange={(e) => setNewSetName(e.target.value)}
+                      placeholder="Set name"
+                    />
                     <div className="field-grid">
-                      <input
-                        className="search-input"
-                        value={newSetName}
-                        onChange={(e) => setNewSetName(e.target.value)}
-                        placeholder="Set name"
-                      />
                       <select
                         className="select-compact"
                         value={newSetSize}
                         onChange={(e) => setNewSetSize(Number(e.target.value))}
+                        aria-label="Set size"
                       >
                         <option value={5}>5 puzzles</option>
                         <option value={10}>10 puzzles</option>
                         <option value={20}>20 puzzles</option>
                         <option value={50}>50 puzzles</option>
+                        <option value={200}>All matching</option>
+                      </select>
+                      <select
+                        className="select-compact"
+                        value={newSetTag}
+                        onChange={(e) => setNewSetTag(e.target.value)}
+                        aria-label="Set motif"
+                      >
+                        <option value="">All motifs</option>
+                        {tags.map((t) => (
+                          <option key={t} value={t}>
+                            {t.replace('_', ' ')}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="field-grid">
+                      <select
+                        className="select-compact"
+                        value={newSetColor}
+                        onChange={(e) => setNewSetColor(e.target.value as 'all' | 'white' | 'black')}
+                        aria-label="Set color"
+                      >
+                        <option value="all">Both colors</option>
+                        <option value="white">White</option>
+                        <option value="black">Black</option>
+                      </select>
+                      <select
+                        className="select-compact"
+                        value={newSetMinGap}
+                        onChange={(e) => setNewSetMinGap(Number(e.target.value))}
+                        aria-label="Difficulty filter"
+                      >
+                        <option value={8}>Gap &gt;= 8%</option>
+                        <option value={12}>Gap &gt;= 12%</option>
+                        <option value={18}>Gap &gt;= 18%</option>
                       </select>
                     </div>
                     <button
@@ -849,8 +981,15 @@ export function DrillsView({
                     </div>
                   )}
 
+                  {groups.length > 0 && (
+                    <div className="summary-section">
+                      <h4>Cycle progression</h4>
+                      {groups.map(renderGroupChart)}
+                    </div>
+                  )}
+
                   <div className="summary-section" style={{ borderBottom: 'none' }}>
-                    <h4>Cycles history</h4>
+                    <h4>Manage cycles</h4>
                     {cycles.length === 0 ? (
                       <p className="hint-text">Create a set to train repeat-cycle pattern speed.</p>
                     ) : (

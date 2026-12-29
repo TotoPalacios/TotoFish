@@ -330,6 +330,27 @@ def compute_diagnostics(
     worst_time_trouble.sort(key=lambda m: (-m["win_loss"], m["clock_seconds"]))
     blown_wins.sort(key=lambda b: (-b["peak_win_pct"], -b["slip_win_loss"]))
 
+    phase_acc: dict[str, dict[str, list[float]]] = {
+        "white": {"opening": [], "middlegame": [], "endgame": []},
+        "black": {"opening": [], "middlegame": [], "endgame": []},
+    }
+    for bundle in bundles:
+        pa = ((bundle["review"].get("summary") or {}).get("phase_accuracy")) or {}
+        for side_key in ("white", "black"):
+            side_pa = pa.get(side_key) or {}
+            for phase_key in ("opening", "middlegame", "endgame"):
+                val = side_pa.get(phase_key)
+                if val is not None:
+                    phase_acc[side_key][phase_key].append(float(val))
+
+    phase_summary = {
+        side_key: {
+            phase_key: (round(sum(vals) / len(vals), 1) if vals else None)
+            for phase_key, vals in phases.items()
+        }
+        for side_key, phases in phase_acc.items()
+    }
+
     return {
         "overview": {
             "total_games": total_games,
@@ -345,6 +366,7 @@ def compute_diagnostics(
             "avg_blunders_per_game": round(player_blunders / denom_games, 2) if reviewed_games else 0.0,
             "grade_counts": dict(grade_counts),
         },
+        "phase_accuracy": phase_summary,
         "opening_bleed": opening_bleed[:25],
         "time_trouble": {
             "clock_buckets": clock_out,
@@ -354,3 +376,44 @@ def compute_diagnostics(
         "blown_wins": blown_wins[:15],
         "tactical_themes": themes_out[:12],
     }
+
+
+def summarize_woodpecker_groups(cycles: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Group Woodpecker cycles by set name and compute cycle-over-cycle speedup."""
+    grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for c in cycles:
+        grouped[c["name"]].append(c)
+
+    out: list[dict[str, Any]] = []
+    for name, items in grouped.items():
+        ordered = sorted(items, key=lambda c: int(c["cycle_number"]))
+        baseline_spp: float | None = None
+        rows = []
+        for c in ordered:
+            attempts = int(c["solved_count"]) + int(c["failed_count"])
+            acc = round(int(c["solved_count"]) / attempts * 100.0, 1) if attempts > 0 else 0.0
+            spp = round((int(c["total_elapsed_ms"]) / 1000.0) / attempts, 1) if attempts > 0 else 0.0
+            if baseline_spp is None and spp > 0:
+                baseline_spp = spp
+            speedup = (
+                round((baseline_spp - spp) / baseline_spp * 100.0, 1)
+                if baseline_spp and spp > 0 and baseline_spp != spp
+                else 0.0
+            )
+            rows.append({
+                "id": c["id"],
+                "cycle_number": c["cycle_number"],
+                "status": c["status"],
+                "attempts": attempts,
+                "total_puzzles": len(c.get("drill_ids") or []),
+                "accuracy_pct": acc,
+                "total_elapsed_ms": int(c["total_elapsed_ms"]),
+                "sec_per_puzzle": spp,
+                "speedup_pct": speedup,
+            })
+        out.append({
+            "name": name,
+            "theme_tag": ordered[0].get("theme_tag"),
+            "cycles": rows,
+        })
+    return out

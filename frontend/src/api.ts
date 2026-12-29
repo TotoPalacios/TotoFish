@@ -183,7 +183,10 @@ export function submitDrillAttempt(
   })
 }
 
-export function listWoodpeckerCycles(): Promise<{ cycles: WoodpeckerCycle[] }> {
+export function listWoodpeckerCycles(): Promise<{
+  cycles: WoodpeckerCycle[]
+  groups?: import('./types').WoodpeckerGroup[]
+}> {
   return jsonRequest('/api/woodpecker')
 }
 
@@ -191,6 +194,9 @@ export function createWoodpeckerCycle(payload: {
   name: string
   size: number
   player?: string
+  tag?: string
+  color?: string
+  min_pv_gap_win?: number | null
 }): Promise<{ cycle: WoodpeckerCycle }> {
   return jsonRequest('/api/woodpecker', {
     method: 'POST',
@@ -366,4 +372,115 @@ export async function streamDeepDive(
     },
     signal,
   )
+}
+
+// v0.3 API helpers
+export function fetchExplorer(
+  fen: string,
+  source: 'personal' | 'masters' | 'lichess',
+  player?: string,
+): Promise<import('./types').ExplorerResponse> {
+  const q = new URLSearchParams({ fen, source })
+  if (player) q.set('player', player)
+  return jsonRequest(`/api/explorer?${q.toString()}`)
+}
+
+export function fetchTablebase(fen: string): Promise<import('./types').TablebaseResponse> {
+  const q = new URLSearchParams({ fen })
+  return jsonRequest(`/api/tablebase?${q.toString()}`)
+}
+
+export function annotatedPgnUrl(gameId: number): string {
+  return `/api/games/${gameId}/annotated-pgn`
+}
+
+export function listRepertoires(): Promise<{ repertoires: import('./types').RepertoireSummary[] }> {
+  return jsonRequest('/api/repertoires')
+}
+
+export function createRepertoire(payload: {
+  name: string
+  color: 'white' | 'black'
+  root_fen?: string
+}): Promise<{ repertoire: import('./types').RepertoireSummary }> {
+  return jsonRequest('/api/repertoires', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function getRepertoire(repId: number): Promise<{
+  repertoire: import('./types').RepertoireSummary
+  nodes: import('./types').RepertoireNode[]
+}> {
+  return jsonRequest(`/api/repertoires/${repId}`)
+}
+
+export function deleteRepertoire(repId: number): Promise<{ deleted: boolean }> {
+  return jsonRequest(`/api/repertoires/${repId}`, { method: 'DELETE' })
+}
+
+export function addRepertoireMove(
+  repId: number,
+  payload: { fen: string; move_uci: string; comment?: string },
+): Promise<{
+  node: import('./types').RepertoireNode
+  created: boolean
+  repertoire: import('./types').RepertoireSummary
+}> {
+  return jsonRequest(`/api/repertoires/${repId}/moves`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function deleteRepertoireMove(
+  repId: number,
+  nodeId: number,
+): Promise<{ deleted: boolean; repertoire: import('./types').RepertoireSummary }> {
+  return jsonRequest(`/api/repertoires/${repId}/moves/${nodeId}`, { method: 'DELETE' })
+}
+
+export function importRepertoirePgn(
+  repId: number,
+  pgn: string,
+): Promise<{
+  games: number
+  seen: number
+  added: number
+  repertoire: import('./types').RepertoireSummary
+}> {
+  return jsonRequest(`/api/repertoires/${repId}/import-pgn`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pgn }),
+  })
+}
+
+export function exportRepertoirePgnUrl(repId: number): string {
+  return `/api/repertoires/${repId}/export-pgn`
+}
+
+export function listDueRepertoireNodes(repId: number): Promise<{
+  repertoire: import('./types').RepertoireSummary
+  nodes: import('./types').RepertoireNode[]
+}> {
+  return jsonRequest(`/api/repertoires/${repId}/due`)
+}
+
+export function reviewRepertoireNode(
+  repId: number,
+  nodeId: number,
+  rating: 1 | 2 | 3 | 4,
+): Promise<{
+  node: import('./types').RepertoireNode
+  repertoire: import('./types').RepertoireSummary
+}> {
+  return jsonRequest(`/api/repertoires/${repId}/nodes/${nodeId}/review`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ rating }),
+  })
 }

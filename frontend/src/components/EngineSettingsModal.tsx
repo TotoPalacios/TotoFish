@@ -5,6 +5,8 @@ import type { AppSettings, EngineStatus } from '../types'
 interface EngineSettingsModalProps {
   settings: AppSettings
   engine: EngineStatus | null
+  boardTheme: 'slate' | 'graphite' | 'emerald'
+  onBoardThemeChange: (theme: 'slate' | 'graphite' | 'emerald') => void
   onClose: () => void
   onSaved: (settings: AppSettings, engine?: EngineStatus) => void
 }
@@ -14,6 +16,8 @@ type SettingsTab = 'engine' | 'llm' | 'sparring'
 export function EngineSettingsModal({
   settings,
   engine,
+  boardTheme,
+  onBoardThemeChange,
   onClose,
   onSaved,
 }: EngineSettingsModalProps) {
@@ -226,6 +230,19 @@ export function EngineSettingsModal({
                     placeholder="Optional folder path"
                   />
                 </div>
+              </div>
+
+              <div className="field">
+                <label htmlFor="board-theme">Board theme</label>
+                <select
+                  id="board-theme"
+                  value={boardTheme}
+                  onChange={(e) => onBoardThemeChange(e.target.value as 'slate' | 'graphite' | 'emerald')}
+                >
+                  <option value="slate">Slate (default)</option>
+                  <option value="graphite">Graphite</option>
+                  <option value="emerald">Emerald</option>
+                </select>
               </div>
             </>
           )}

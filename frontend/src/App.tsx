@@ -19,6 +19,7 @@ import { DiagnosticsView } from './components/DiagnosticsView'
 import { DrillsView, type DrillsSubTab, type SparringSeed } from './components/DrillsView'
 import { EngineSettingsModal } from './components/EngineSettingsModal'
 import { ImportModal } from './components/ImportModal'
+import { RepertoireView } from './components/RepertoireView'
 import { ReviewPanel, type AnalysisTab } from './components/ReviewPanel'
 import type {
   AppSettings,
@@ -37,6 +38,7 @@ import {
   isValidPromotion,
   splitUci,
 } from './utils/chess'
+import { isSoundMuted, playMoveBySan, setSoundMuted } from './utils/sound'
 
 interface ExplorationState {
   fens: string[]
@@ -44,13 +46,26 @@ interface ExplorationState {
   index: number
 }
 
-type AppView = 'analyze' | 'diagnostics' | 'drills'
+type AppView = 'analyze' | 'repertoire' | 'diagnostics' | 'drills'
+type BoardTheme = 'slate' | 'graphite' | 'emerald'
+
+const BOARD_THEME_KEY = 'totofish_board_theme'
 
 export function App() {
   const [view, setView] = useState<AppView>('analyze')
   const [drillsSubTab, setDrillsSubTab] = useState<DrillsSubTab>('srs')
   const [sparringSeed, setSparringSeed] = useState<SparringSeed | null>(null)
   const [blownWins, setBlownWins] = useState<BlownWin[]>([])
+  const [muted, setMuted] = useState<boolean>(() => isSoundMuted())
+  const [boardTheme, setBoardTheme] = useState<BoardTheme>(() => {
+    try {
+      const saved = window.localStorage.getItem(BOARD_THEME_KEY)
+      if (saved === 'graphite' || saved === 'emerald') return saved
+    } catch {
+      // ignore storage failures
+    }
+    return 'slate'
+  })
 
   const [engine, setEngine] = useState<EngineStatus | null>(null)
   const [settings, setSettings] = useState<AppSettings>({
@@ -99,12 +114,28 @@ export function App() {
 
   const [deepTargetDepth, setDeepTargetDepth] = useState(26)
   const [deepMultipv, setDeepMultipv] = useState(3)
+  const [deepAutoFollow, setDeepAutoFollow] = useState(false)
   const [deepRunning, setDeepRunning] = useState(false)
   const [deepSnapshot, setDeepSnapshot] = useState<DeepDiveSnapshot | null>(null)
   const [deepError, setDeepError] = useState<string | null>(null)
   const deepAbortRef = useRef<AbortController | null>(null)
   const deepFenRef = useRef<string | null>(null)
   const reviewAbortRef = useRef<AbortController | null>(null)
+
+  useEffect(() => {
+    document.documentElement.dataset.boardTheme = boardTheme
+    try {
+      window.localStorage.setItem(BOARD_THEME_KEY, boardTheme)
+    } catch {
+      // ignore storage failures
+    }
+  }, [boardTheme])
+
+  const toggleMute = () => {
+    const next = !muted
+    setMuted(next)
+    setSoundMuted(next)
+  }
 
   const refreshHealth = useCallback(async () => {
     try {
@@ -148,7 +179,6 @@ export function App() {
       setSelectedGameId(id)
       setDetail(data)
       setCurrentPly(targetPly)
-      // orient toward the owner's account automatically when present
       if (data.game.black_player.toLowerCase() === 'palaci0s') setOrientation('black')
       else setOrientation('white')
     } catch {
@@ -261,6 +291,15 @@ export function App() {
     [deepTargetDepth, deepMultipv, stopDeepDive],
   )
 
+  // automatically follow position changes when Auto-follow is enabled in Deep Dive
+  useEffect(() => {
+    if (view !== 'analyze' || activeTab !== 'deep' || !deepAutoFollow || !engine?.available) return
+    const timer = window.setTimeout(() => {
+      void startDeepDive(activeFen, false)
+    }, 180)
+    return () => window.clearTimeout(timer)
+  }, [view, activeTab, deepAutoFollow, activeFen, engine?.available, startDeepDive])
+
   const handleToggleDeepDive = useCallback(
     (force = false) => {
       if (deepRunning && !force) stopDeepDive()
@@ -287,9 +326,13 @@ export function App() {
     if (exploration) {
       setExploration({ ...exploration, index: Math.min(exploration.fens.length - 1, exploration.index + 1) })
     } else {
-      setCurrentPly((p) => Math.min(maxPly, p + 1))
+      setCurrentPly((p) => {
+        const next = Math.min(maxPly, p + 1)
+        if (next !== p) playMoveBySan(moves[next - 1]?.san)
+        return next
+      })
     }
-  }, [exploration, maxPly])
+  }, [exploration, maxPly, moves])
 
   const handleStepLast = useCallback(() => {
     if (exploration) setExploration({ ...exploration, index: exploration.fens.length - 1 })
@@ -323,9 +366,9 @@ export function App() {
   }, [view, showImport, showSettings, handleStepPrev, handleStepNext, handleStepFirst, handleStepLast])
 
   const handleUserMove = useCallback(
-    (from: string, to: string) => {
+    (from: string, to: string, promo?: string) => {
       const chess = new Chess(activeFen)
-      const promotion = isValidPromotion(activeFen, from, to) ? 'q' : undefined
+      const promotion = promo ?? (isValidPromotion(activeFen, from, to) ? 'q' : undefined)
       let move
       try {
         move = chess.move({ from, to, promotion })
@@ -333,6 +376,7 @@ export function App() {
         return
       }
       if (!move) return
+      playMoveBySan(move.san)
       const nextFen = chess.fen()
       const pair: [Key, Key] = [from as Key, to as Key]
       if (exploration) {
@@ -355,6 +399,14 @@ export function App() {
     [activeFen, activeLastMove, exploration, moves, currentPly],
   )
 
+  const handlePlayExplorerMove = useCallback(
+    (uci: string) => {
+      if (!uci || uci.length < 4) return
+      handleUserMove(uci.slice(0, 2), uci.slice(2, 4), uci.length > 4 ? uci[4] : undefined)
+    },
+    [handleUserMove],
+  )
+
   const handleExploreLine = useCallback((baseFen: string, pvUci: string[]) => {
     const chess = new Chess(baseFen)
     const fens = [baseFen]
@@ -373,6 +425,7 @@ export function App() {
       }
     }
     if (fens.length > 1) {
+      playMoveBySan(null)
       setExploration({ fens, lastMoves, index: 1 })
     }
   }, [])
@@ -525,6 +578,18 @@ export function App() {
     [startDeepDive],
   )
 
+  const handleOpenFen = useCallback(
+    (fen: string, target: 'deep' | 'spar') => {
+      if (target === 'spar') {
+        const side = fen.split(' ')[1] === 'b' ? 'black' : 'white'
+        handleSparPosition(fen, 'Custom FEN position', side)
+      } else {
+        handleOpenDeepDiveFen(fen)
+      }
+    },
+    [handleSparPosition, handleOpenDeepDiveFen],
+  )
+
   const activeEval = useMemo(() => {
     if (deepSnapshot && deepSnapshot.fen === activeFen && deepSnapshot.lines[0]) {
       return { cp: deepSnapshot.lines[0].cp, mate: deepSnapshot.lines[0].mate }
@@ -614,6 +679,13 @@ export function App() {
             </button>
             <button
               type="button"
+              className={`view-nav-btn ${view === 'repertoire' ? 'active' : ''}`}
+              onClick={() => setView('repertoire')}
+            >
+              Repertoire
+            </button>
+            <button
+              type="button"
               className={`view-nav-btn ${view === 'diagnostics' ? 'active' : ''}`}
               onClick={() => {
                 void refreshBlownWins()
@@ -636,6 +708,15 @@ export function App() {
         </div>
 
         <div className="topbar-right">
+          <button
+            type="button"
+            className="btn btn-subtle"
+            style={{ fontSize: 11.5 }}
+            onClick={toggleMute}
+            title={muted ? 'Unmute sounds' : 'Mute sounds'}
+          >
+            {muted ? 'Muted' : 'Sound'}
+          </button>
           <button type="button" className="engine-pill" onClick={() => setShowSettings(true)}>
             <span
               className={`status-dot ${engine === null ? '' : engine.available ? 'online' : 'offline'}`}
@@ -657,13 +738,20 @@ export function App() {
         </div>
       </header>
 
-      {view === 'diagnostics' ? (
+      {view === 'repertoire' ? (
+        <RepertoireView />
+      ) : view === 'diagnostics' ? (
         <DiagnosticsView
           engineAvailable={Boolean(engine?.available)}
           defaultDepth={settings.review_depth}
           defaultPlayer={settings.default_chesscom_user || ''}
           onInspectMove={handleInspectMove}
           onSparPosition={handleSparPosition}
+          onOpenDrills={() => {
+            setDrillsSubTab('srs')
+            setView('drills')
+          }}
+          onOpenRepertoire={() => setView('repertoire')}
         />
       ) : view === 'drills' ? (
         <DrillsView
@@ -798,6 +886,7 @@ export function App() {
           <ReviewPanel
             activeTab={activeTab}
             onTabChange={setActiveTab}
+            gameId={selectedGameId}
             hasGame={detail !== null}
             baseMoves={detail?.moves ?? []}
             review={detail?.review ?? null}
@@ -816,15 +905,20 @@ export function App() {
             onSelectPly={(ply) => {
               setExploration(null)
               setCurrentPly(ply)
+              if (ply > 0) playMoveBySan(moves[ply - 1]?.san)
             }}
             onExploreLine={handleExploreLine}
+            onOpenGameMove={handleInspectMove}
+            onPlayExplorerMove={handlePlayExplorerMove}
             deepTargetDepth={deepTargetDepth}
             deepMultipv={deepMultipv}
             deepRunning={deepRunning}
+            deepAutoFollow={deepAutoFollow}
             deepSnapshot={deepSnapshot}
             deepError={deepError}
             onDeepTargetDepthChange={setDeepTargetDepth}
             onDeepMultipvChange={setDeepMultipv}
+            onDeepAutoFollowChange={setDeepAutoFollow}
             onToggleDeepDive={handleToggleDeepDive}
             onHoverPvArrow={setHoverArrowUci}
             llmEnabled={settings.llm_enabled}
@@ -841,6 +935,7 @@ export function App() {
           defaultLichessUser={settings.default_lichess_user}
           onClose={() => setShowImport(false)}
           onImported={handleImported}
+          onOpenFen={handleOpenFen}
         />
       )}
 
@@ -848,6 +943,8 @@ export function App() {
         <EngineSettingsModal
           settings={settings}
           engine={engine}
+          boardTheme={boardTheme}
+          onBoardThemeChange={setBoardTheme}
           onClose={() => setShowSettings(false)}
           onSaved={(saved, newEngine) => {
             setSettings(saved)

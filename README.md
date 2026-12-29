@@ -2,17 +2,17 @@
 
 Local-first native Stockfish game review, full-history diagnostics, and blunder training.
 
-TotoFish runs native Stockfish directly on your machine over UCI instead of relying on depth-capped browser WebAssembly. Your games, engine reviews, cached deep evaluations, drill schedules, and Woodpecker cycles stay in a local SQLite database.
+TotoFish runs native Stockfish directly on your machine over UCI instead of relying on depth-capped browser WebAssembly. Your games, engine reviews, cached deep evaluations, opening repertoires, drill schedules, and Woodpecker cycles stay in a local SQLite database.
 
-## Included Features (v0.2)
+## Included Features (v0.3)
 
-- **Game Sync & Library:** Import from Chess.com PubAPI, Lichess API, or multi-game PGN paste/upload. Stores games with deduplication, clocks (`%clk`), time spent per move, and search/source filters in SQLite.
-- **Full Game Review:** Fast native Stockfish pass (configurable depth, default 18, `MultiPV 2`), Lichess win-probability accuracy curve, ACPL, 10 move grades (`Brilliant`, `Great`, `Best`, `Excellent`, `Good`, `Book`, `Inaccuracy`, `Mistake`, `Missed Win`, `Blunder`), bundled Lichess CC0 ECO openings with transposition matching, and deterministic rule-based tactical explanations grounded in engine lines.
-- **Deep Dive & Smart Deep Review:** Live interactive `MultiPV 1-5` streaming analysis for any game move or explored variation (with cached results in SQLite), plus one-click Smart Deep Review that re-checks up to 10 key turning points at higher depth.
-- **Whole-History Diagnostics (Batch Review):** Background batch review queue (`totofish batch-review` or in-app button) plus SQLite analytics covering opening eval bleed by color, `%clk` and think-time blunder rates, blown winning positions (`>= 80%` win chance not converted), and recurring tactical themes with one-click jumps back to the board.
-- **Blunder Drills, Woodpecker & Conversion Sparring:** `MultiPV 2`-verified blunder puzzles automatically extracted from reviewed games with SM-2 spaced repetition, repeat-cycle Woodpecker sets with accuracy/time tracking, and conversion sparring against Stockfish (`UCI_LimitStrength` / `UCI_Elo` on an isolated engine instance) or an optional custom UCI engine command (such as Maia via `lc0`).
-- **Optional Coach LLM Narrator:** Off by default. Wire in local Ollama or any OpenAI-compatible API in `Settings -> Coach LLM` to rephrase Stockfish-grounded explanations, with automatic fallback to deterministic text if unreachable.
-- **Cross-Platform Engine Setup:** Auto-detects Stockfish on Windows, macOS, and Linux, or downloads and verifies the latest official release via `totofish install-engine` or the in-app Settings modal.
+- **Game Sync, Library & Position Launch:** Import from Chess.com PubAPI, Lichess API, multi-game PGN paste/upload, or jump straight into a pasted FEN for Deep Dive or sparring. Stores games with deduplication, clocks (`%clk`), time spent per move, and search/source filters in SQLite.
+- **Reversed Full Game Review & Annotated PGN Export:** Evaluates backward from the final position so Stockfish reuses hash entries along the game. Produces Lichess win-probability accuracy, ACPL, phase accuracy (opening/middlegame/endgame), estimated performance Elo, 10 move grades, bundled ECO opening detection with transpositions, deterministic tactical explanations, and downloadable annotated PGNs (`[%eval]`, `[%clk]`, NAGs, comments, and best-line variations).
+- **Opening Explorer, 7-Piece Tablebase & Live Deep Dive:** Query your local SQLite library (`Personal`), master games, or club games with W/D/L bars directly beside the board. Deep Dive streams `MultiPV 1-5` with an `Auto-follow` toggle, SQLite eval caching, automatic 7-piece endgame tablebase verdicts (`DTM`/`DTZ`), and one-click Smart Deep Review of key turning points.
+- **Opening Repertoire Builder & SRS Trainer:** Create White or Black repertoires from any starting FEN, import/export branching PGN variations, add moves by dragging on the board or clicking explorer candidates, recognize transpositions automatically by EPD, and drill due lines with 1-4 recall rating shortcuts (`Again` / `Hard` / `Good` / `Easy`).
+- **Whole-History Diagnostics & Daily Plan:** Background batch review queue (`totofish batch-review` or in-app button), 7-day activity streak strip, Today's Plan quick actions, phase accuracy averages, opening eval bleed by color, `%clk` and think-time blunder rates, blown winning positions (`>= 80%` win chance not converted), and recurring tactical motifs.
+- **Blunder Drills, Woodpecker Sets & Conversion Sparring:** `MultiPV 2`-verified blunder puzzles automatically extracted from reviewed games with SM-2 spaced repetition, motif/color/PV-gap filtered Woodpecker sets with cycle-over-cycle accuracy and speedup charts, and conversion sparring against Stockfish (`UCI_LimitStrength` / `UCI_Elo` on an isolated process) or an optional custom UCI engine command (such as Maia via `lc0`).
+- **Desktop Polish & Optional Coach LLM:** Synthesized Web Audio move/capture/check sounds (with topbar mute toggle), 3 board themes (`Slate`, `Graphite`, `Emerald`), and an optional off-by-default Coach LLM narrator (local Ollama or OpenAI-compatible API) grounded strictly in Stockfish facts.
 
 ## Quickstart
 
@@ -83,8 +83,6 @@ Open `http://127.0.0.1:8000` (the CLI opens it automatically unless `--no-browse
 
 ### Optional Dev Mode
 
-Run backend and Vite dev server separately with hot reload:
-
 ```bash
 totofish serve --no-browser
 ```
@@ -100,16 +98,16 @@ Vite proxies `/api` requests to `http://127.0.0.1:8000`.
 
 ```text
 backend/totofish/
-  api/          FastAPI routes, SSE streams, and static SPA fallback
-  analysis/     Scoring, openings, explainer, LLM narrator, reviewer, diagnostics, batch, drills
-  db/           Thread-safe SQLite store (games, reviews, move_reviews, deep_evals, drills, woodpecker_cycles, drill_attempts, settings)
+  api/          FastAPI routes, SSE streams, PGN exports, and static SPA fallback
+  analysis/     Scoring, openings, explainer, LLM narrator, reviewer, explorer, repertoire, diagnostics, batch, drills
+  db/           Thread-safe SQLite store (games, reviews, move_reviews, deep_evals, repertoires, drills, woodpecker_cycles, settings)
   engine/       Cross-platform Stockfish installer/verifier and threaded UCI service (review, deep dive, sparring)
   importers/    PGN parser (with %clk math), Chess.com PubAPI, and Lichess NDJSON clients
   data/openings Bundled Lichess CC0 ECO TSV files (a.tsv through e.tsv)
   cli.py        totofish / tf CLI entrypoints
 frontend/src/
-  components/   ChessBoardPanel, EvalBar, EvalChart, ReviewPanel, DiagnosticsView, DrillsView, ImportModal, EngineSettingsModal
-  utils/        Eval formatting, clock display, material diff, and chess.js legal move helpers
+  components/   ChessBoardPanel, EvalBar, EvalChart, ExplorerPanel, ReviewPanel, RepertoireView, DiagnosticsView, DrillsView, ImportModal, EngineSettingsModal
+  utils/        Eval formatting, clock display, material diff, chess.js helpers, and synthesized Web Audio sounds
 scripts/        Windows PowerShell setup.ps1 and run.ps1 helpers
 tests/          Unit, Windows compatibility, and Stockfish 19 API integration tests
 .github/        GitHub Actions CI running on ubuntu-latest and windows-latest

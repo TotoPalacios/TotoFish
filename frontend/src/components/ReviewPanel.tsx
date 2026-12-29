@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { annotatedPgnUrl, fetchTablebase } from '../api'
+import { ExplorerPanel } from './ExplorerPanel'
 import type {
   BaseMove,
   DeepDiveSnapshot,
@@ -6,6 +8,7 @@ import type {
   GameReview,
   MoveReview,
   ReviewProgress,
+  TablebaseResponse,
 } from '../types'
 import {
   GRADE_META,
@@ -17,11 +20,12 @@ import {
 } from '../utils/chess'
 import { EvalChart } from './EvalChart'
 
-export type AnalysisTab = 'review' | 'summary' | 'deep'
+export type AnalysisTab = 'review' | 'summary' | 'explorer' | 'deep'
 
 interface ReviewPanelProps {
   activeTab: AnalysisTab
   onTabChange: (tab: AnalysisTab) => void
+  gameId: number | null
   hasGame: boolean
   baseMoves: BaseMove[]
   review: GameReview | null
@@ -39,14 +43,18 @@ interface ReviewPanelProps {
   onRunDeepReview: () => void
   onSelectPly: (ply: number) => void
   onExploreLine: (baseFen: string, pvUci: string[]) => void
+  onOpenGameMove: (gameId: number, ply: number) => void
+  onPlayExplorerMove: (uci: string) => void
   // live deep dive controls
   deepTargetDepth: number
   deepMultipv: number
   deepRunning: boolean
+  deepAutoFollow: boolean
   deepSnapshot: DeepDiveSnapshot | null
   deepError: string | null
   onDeepTargetDepthChange: (d: number) => void
   onDeepMultipvChange: (m: number) => void
+  onDeepAutoFollowChange: (v: boolean) => void
   onToggleDeepDive: (force?: boolean) => void
   onHoverPvArrow: (uci: string | null) => void
   llmEnabled: boolean
@@ -55,9 +63,19 @@ interface ReviewPanelProps {
   onSparHere: (fen: string, label: string, color: 'white' | 'black') => void
 }
 
+function countFenPieces(fen: string): number {
+  const board = fen.split(' ')[0] || ''
+  let n = 0
+  for (const ch of board) {
+    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) n += 1
+  }
+  return n
+}
+
 export function ReviewPanel({
   activeTab,
   onTabChange,
+  gameId,
   hasGame,
   baseMoves,
   review,
@@ -75,13 +93,17 @@ export function ReviewPanel({
   onRunDeepReview,
   onSelectPly,
   onExploreLine,
+  onOpenGameMove,
+  onPlayExplorerMove,
   deepTargetDepth,
   deepMultipv,
   deepRunning,
+  deepAutoFollow,
   deepSnapshot,
   deepError,
   onDeepTargetDepthChange,
   onDeepMultipvChange,
+  onDeepAutoFollowChange,
   onToggleDeepDive,
   onHoverPvArrow,
   llmEnabled,
@@ -90,6 +112,7 @@ export function ReviewPanel({
   onSparHere,
 }: ReviewPanelProps) {
   const moveListRef = useRef<HTMLDivElement | null>(null)
+  const [tablebase, setTablebase] = useState<TablebaseResponse | null>(null)
   const moves = review ? review.moves : baseMoves
   const activeMove =
     review && currentPly > 0 && currentPly <= review.moves.length
@@ -102,6 +125,25 @@ export function ReviewPanel({
       activeEl.scrollIntoView({ block: 'nearest' })
     }
   }, [currentPly, activeTab])
+
+  // query 7-piece tablebase automatically in endgames when deep dive is open
+  useEffect(() => {
+    if (activeTab !== 'deep' || countFenPieces(activeFen) > 7) {
+      setTablebase(null)
+      return
+    }
+    let alive = true
+    fetchTablebase(activeFen)
+      .then((res) => {
+        if (alive) setTablebase(res.eligible ? res : null)
+      })
+      .catch(() => {
+        if (alive) setTablebase(null)
+      })
+    return () => {
+      alive = false
+    }
+  }, [activeTab, activeFen])
 
   const pairs = useMemo(() => {
     const out: Array<{ num: number; white?: BaseMove | MoveReview; black?: BaseMove | MoveReview }> = []
@@ -325,22 +367,62 @@ export function ReviewPanel({
         </div>
       )
     }
+    const estElo = review.summary.estimated_elo
+    const pa = review.summary.phase_accuracy
+
     return (
       <>
         <div className="summary-section">
-          <h4>Accuracy &amp; precision</h4>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <h4>Accuracy &amp; performance</h4>
+            {gameId && (
+              <a
+                className="btn btn-ghost"
+                style={{ height: 24, fontSize: 11, textDecoration: 'none', padding: '0 8px' }}
+                href={annotatedPgnUrl(gameId)}
+              >
+                Export PGN
+              </a>
+            )}
+          </div>
           <div className="accuracy-grid">
             <div className="accuracy-tile">
               <span className="side">White</span>
               <span className="value">{review.white_accuracy.toFixed(1)}%</span>
-              <span className="sub">{review.white_acpl.toFixed(1)} ACPL</span>
+              <span className="sub">
+                {review.white_acpl.toFixed(1)} ACPL
+                {estElo?.white ? ` | ~${estElo.white}` : ''}
+              </span>
             </div>
             <div className="accuracy-tile">
               <span className="side">Black</span>
               <span className="value">{review.black_accuracy.toFixed(1)}%</span>
-              <span className="sub">{review.black_acpl.toFixed(1)} ACPL</span>
+              <span className="sub">
+                {review.black_acpl.toFixed(1)} ACPL
+                {estElo?.black ? ` | ~${estElo.black}` : ''}
+              </span>
             </div>
           </div>
+
+          {pa && (
+            <div className="phase-grid">
+              {(['opening', 'middlegame', 'endgame'] as const).map((phase) => (
+                <div key={phase} className="phase-tile">
+                  <span>{phase}</span>
+                  <strong>
+                    {pa.white?.[phase] !== null && pa.white?.[phase] !== undefined
+                      ? `${pa.white[phase]!.toFixed(0)}`
+                      : '-'}
+                    {' / '}
+                    {pa.black?.[phase] !== null && pa.black?.[phase] !== undefined
+                      ? `${pa.black[phase]!.toFixed(0)}`
+                      : '-'}
+                  </strong>
+                </div>
+              ))}
+            </div>
+          )}
+
           <div className="telemetry-strip" style={{ gap: 10 }}>
             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {review.opening_name || 'Unknown opening'}
@@ -521,22 +603,53 @@ export function ReviewPanel({
         </div>
 
         <div className="telemetry-strip">
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={deepAutoFollow}
+              onChange={(e) => onDeepAutoFollowChange(e.target.checked)}
+            />
+            <span>Auto-follow</span>
+          </label>
           <span>
             {deepSnapshot
-              ? `Depth ${deepSnapshot.depth}${deepSnapshot.cached ? ' (cached)' : ''}`
+              ? `d${deepSnapshot.depth}${deepSnapshot.cached ? ' cached' : ''}${deepSnapshot.nps > 0 ? ` | ${formatNodes(deepSnapshot.nps)}/s` : ''}`
               : deepRunning
-                ? 'Starting Stockfish...'
+                ? 'Searching...'
                 : 'Ready'}
-          </span>
-          <span>
-            {deepSnapshot && deepSnapshot.nps > 0
-              ? `${formatNodes(deepSnapshot.nodes)} nodes | ${formatNodes(deepSnapshot.nps)}/s`
-              : deepSnapshot?.engine_name || ''}
           </span>
         </div>
 
         {deepError && <div className="alert-banner">{deepError}</div>}
       </div>
+
+      {tablebase && tablebase.available && (
+        <div className="tablebase-card">
+          <div className="telemetry-strip">
+            <strong style={{ color: 'var(--text-primary)', fontSize: 11.5 }}>
+              7-piece tablebase: {tablebase.category || 'unknown'}
+            </strong>
+            <span>
+              {tablebase.dtm !== null ? `DTM ${tablebase.dtm}` : ''}
+              {tablebase.dtz !== null ? ` DTZ ${tablebase.dtz}` : ''}
+            </span>
+          </div>
+          <div className="tb-moves">
+            {tablebase.moves.slice(0, 6).map((tm) => (
+              <button
+                key={tm.uci}
+                type="button"
+                className="btn btn-ghost"
+                style={{ height: 24, fontSize: 11, padding: '0 7px' }}
+                onClick={() => onPlayExplorerMove(tm.uci)}
+                title={`${tm.category}${tm.dtz !== null ? ` (DTZ ${tm.dtz})` : ''}`}
+              >
+                {tm.san}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="pv-list">
         {deepSnapshot && deepSnapshot.lines.length > 0 ? (
@@ -584,6 +697,13 @@ export function ReviewPanel({
         </button>
         <button
           type="button"
+          className={`panel-tab ${activeTab === 'explorer' ? 'active' : ''}`}
+          onClick={() => onTabChange('explorer')}
+        >
+          Explorer
+        </button>
+        <button
+          type="button"
           className={`panel-tab ${activeTab === 'deep' ? 'active' : ''}`}
           onClick={() => onTabChange('deep')}
         >
@@ -592,10 +712,18 @@ export function ReviewPanel({
       </div>
 
       <div className="panel-body">
-        {!hasGame && activeTab !== 'deep' ? (
+        {activeTab === 'explorer' ? (
+          <div className="summary-section" style={{ borderBottom: 'none' }}>
+            <ExplorerPanel
+              fen={activeFen}
+              onSelectMove={(m) => onPlayExplorerMove(m.uci)}
+              onOpenGame={onOpenGameMove}
+            />
+          </div>
+        ) : !hasGame && activeTab !== 'deep' ? (
           <div className="empty-state" style={{ marginTop: 28 }}>
             <h3>No game selected</h3>
-            <p>Import from Chess.com, Lichess, or paste a PGN to start analyzing with Stockfish.</p>
+            <p>Import from Chess.com, Lichess, paste a PGN, or open a FEN position to start analyzing.</p>
           </div>
         ) : activeTab === 'review' ? (
           <>

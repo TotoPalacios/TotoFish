@@ -126,6 +126,14 @@ export interface ReviewSummary {
   white: Partial<Record<Classification, number>>
   black: Partial<Record<Classification, number>>
   key_moments: KeyMoment[]
+  phase_accuracy?: {
+    white: PhaseAccuracy
+    black: PhaseAccuracy
+  }
+  estimated_elo?: {
+    white: number
+    black: number
+  }
 }
 
 export interface GameReview {
@@ -304,6 +312,11 @@ export interface DiagnosticsResponse {
   }
   blown_wins: BlownWin[]
   tactical_themes: TacticalThemeRow[]
+  phase_accuracy?: {
+    white: PhaseAccuracy
+    black: PhaseAccuracy
+  }
+  activity?: ActivitySummary
   players: Array<{ name: string; games: number }>
   batch: BatchReviewStatus
 }
@@ -362,4 +375,115 @@ export interface SparringMoveResponse {
   eval_cp: number | null
   eval_mate: number | null
   engine_name: string
+}
+
+// v0.3: phase accuracy, explorer, tablebase, repertoire, activity, woodpecker groups
+export interface PhaseAccuracy {
+  opening: number | null
+  middlegame: number | null
+  endgame: number | null
+}
+
+export interface ExplorerMove {
+  uci: string
+  san: string
+  white: number
+  draws: number
+  black: number
+  total: number
+  average_rating?: number | null
+  avg_accuracy?: number | null
+}
+
+export interface ExplorerGameRef {
+  game_id: number
+  ply: number
+  san: string
+  white_player: string
+  black_player: string
+  result: string
+  played_at: string | null
+}
+
+export interface ExplorerResponse {
+  available: boolean
+  source: 'personal' | 'masters' | 'lichess'
+  white: number
+  draws: number
+  black: number
+  opening: { eco: string; name: string } | null
+  moves: ExplorerMove[]
+  recent_games: ExplorerGameRef[]
+  error: string | null
+}
+
+export interface TablebaseMove {
+  uci: string
+  san: string
+  category: string
+  dtz: number | null
+  dtm: number | null
+}
+
+export interface TablebaseResponse {
+  available: boolean
+  eligible: boolean
+  category: string | null
+  dtm: number | null
+  dtz: number | null
+  moves: TablebaseMove[]
+  error?: string | null
+}
+
+export interface ActivitySummary {
+  streak: number
+  days: Array<{ date: string; label: string; active: boolean }>
+  due_drills: number
+  due_repertoire_nodes: number
+}
+
+export interface RepertoireSummary {
+  id: number
+  name: string
+  color: 'white' | 'black'
+  root_fen: string
+  created_at: string
+  node_count: number
+  due_count: number
+}
+
+export interface RepertoireNode {
+  id: number
+  repertoire_id: number
+  fen_key: string
+  fen: string
+  move_uci: string
+  move_san: string
+  next_fen: string
+  comment: string
+  reps: number
+  interval_days: number
+  ease_factor: number
+  lapses: number
+  due_at: string | null
+  last_reviewed_at: string | null
+  created_at: string
+}
+
+export interface WoodpeckerCycleStat {
+  id: number
+  cycle_number: number
+  status: 'active' | 'completed'
+  attempts: number
+  total_puzzles: number
+  accuracy_pct: number
+  total_elapsed_ms: number
+  sec_per_puzzle: number
+  speedup_pct: number
+}
+
+export interface WoodpeckerGroup {
+  name: string
+  theme_tag: string | null
+  cycles: WoodpeckerCycleStat[]
 }

@@ -14,6 +14,8 @@ interface DiagnosticsViewProps {
   defaultPlayer: string
   onInspectMove: (gameId: number, ply: number) => void
   onSparPosition: (fen: string, label: string, color: 'white' | 'black') => void
+  onOpenDrills: () => void
+  onOpenRepertoire: () => void
 }
 
 export function DiagnosticsView({
@@ -22,6 +24,8 @@ export function DiagnosticsView({
   defaultPlayer,
   onInspectMove,
   onSparPosition,
+  onOpenDrills,
+  onOpenRepertoire,
 }: DiagnosticsViewProps) {
   const [player, setPlayer] = useState(defaultPlayer || '')
   const [color, setColor] = useState<'all' | 'white' | 'black'>('all')
@@ -196,6 +200,72 @@ export function DiagnosticsView({
           </div>
         )}
 
+        {data?.activity && (
+          <div className="plan-strip">
+            <div>
+              <span className="kpi-label">
+                {data.activity.streak} day streak
+              </span>
+              <div className="streak-dots" aria-label="Last 7 days activity">
+                {data.activity.days.map((d) => (
+                  <div
+                    key={d.date}
+                    className={`streak-day ${d.active ? 'active' : ''}`}
+                    title={`${d.date}: ${d.active ? 'Active' : 'No session'}`}
+                  >
+                    {d.label}
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <span className="kpi-label">Today&apos;s plan</span>
+              <div className="plan-actions">
+                <button type="button" className="plan-pill" onClick={onOpenDrills}>
+                  <span className="mono" style={{ color: 'var(--accent)', fontWeight: 700 }}>
+                    {data.activity.due_drills}
+                  </span>
+                  <span>Due blunder drills</span>
+                </button>
+                <button type="button" className="plan-pill" onClick={onOpenRepertoire}>
+                  <span className="mono" style={{ color: '#38bdf8', fontWeight: 700 }}>
+                    {data.activity.due_repertoire_nodes}
+                  </span>
+                  <span>Due repertoire lines</span>
+                </button>
+                {ov && ov.unreviewed_games > 0 && (
+                  <button
+                    type="button"
+                    className="plan-pill"
+                    disabled={!engineAvailable || Boolean(batch?.running)}
+                    onClick={handleStartBatch}
+                  >
+                    <span className="mono" style={{ color: '#4ade80', fontWeight: 700 }}>
+                      {ov.unreviewed_games}
+                    </span>
+                    <span>Review pending games</span>
+                  </button>
+                )}
+                {data.blown_wins[0] && (
+                  <button
+                    type="button"
+                    className="plan-pill"
+                    onClick={() =>
+                      onSparPosition(
+                        data.blown_wins[0].fen_at_peak,
+                        `vs ${data.blown_wins[0].opponent}`,
+                        data.blown_wins[0].color,
+                      )
+                    }
+                  >
+                    <span>Rematch blown win</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
         {error && <div className="alert-banner">{error}</div>}
 
         {loading && !data ? (
@@ -249,6 +319,25 @@ export function DiagnosticsView({
                   </span>
                 </div>
               </div>
+
+              {data.phase_accuracy && (
+                <div className="phase-grid">
+                  {(['opening', 'middlegame', 'endgame'] as const).map((phase) => {
+                    const wv = data.phase_accuracy?.white?.[phase]
+                    const bv = data.phase_accuracy?.black?.[phase]
+                    return (
+                      <div key={phase} className="phase-tile">
+                        <span>{phase} accuracy (W / B)</span>
+                        <strong>
+                          {wv !== null && wv !== undefined ? `${wv.toFixed(1)}%` : '-'}
+                          {' / '}
+                          {bv !== null && bv !== undefined ? `${bv.toFixed(1)}%` : '-'}
+                        </strong>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
 
               <div className="diag-grid">
                 <section className="section-card">

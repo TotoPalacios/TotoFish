@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from collections import Counter
 import threading
+from collections import Counter
 from typing import Any, Callable, Protocol
 
 import chess
+import chess.pgn
 
 from totofish.analysis.explainer import MoveExplainer, is_piece_sacrifice
 from totofish.analysis.openings import OpeningBook
@@ -22,6 +23,15 @@ from totofish.importers.pgn import parse_pgn_game
 
 KEY_GRADES = ("brilliant", "great", "blunder", "missed_win", "mistake")
 
+NAG_BY_GRADE: dict[str, int] = {
+    "brilliant": chess.pgn.NAG_BRILLIANT_MOVE,
+    "great": chess.pgn.NAG_GOOD_MOVE,
+    "inaccuracy": chess.pgn.NAG_DUBIOUS_MOVE,
+    "mistake": chess.pgn.NAG_MISTAKE,
+    "missed_win": chess.pgn.NAG_MISTAKE,
+    "blunder": chess.pgn.NAG_BLUNDER,
+}
+
 
 class ReviewCancelledError(Exception):
     """Raised when a caller cancels an in-flight game review."""
@@ -37,6 +47,31 @@ def _mover_mate(mate_white: int | None, is_white: bool) -> int | None:
     if mate_white is None:
         return None
     return mate_white if is_white else -mate_white
+
+
+def _count_non_king_pieces(fen: str) -> int:
+    board_part = fen.split(" ", 1)[0]
+    return sum(1 for ch in board_part if ch.isalpha() and ch.lower() not in ("k", "p"))
+
+
+def _move_phase(move: dict[str, Any], book_ply: int) -> str:
+    ply = int(move.get("ply") or 0)
+    if ply <= max(book_ply, 20):
+        return "opening"
+    non_king = _count_non_king_pieces(move["fen_before"])
+    if non_king <= 6 or ply > 60:
+        return "endgame"
+    return "middlegame"
+
+
+def _estimate_perf_elo(accuracy: float, opp_elo: int | None) -> int:
+    if opp_elo and opp_elo > 0:
+        # anchor near opponent rating when rated game metadata is present
+        offset = (accuracy - 75.0) * 18.0
+        return int(max(400, min(3200, round(opp_elo + offset, -1))))
+    # fallback monotonic curve from accuracy when game is unrated
+    est = 400.0 + (max(0.0, min(100.0, accuracy)) / 100.0) ** 1.65 * 2400.0
+    return int(max(400, min(2800, round(est, -1))))
 
 
 def _build_move_record(
@@ -92,7 +127,7 @@ def _build_move_record(
     mate_before_m = _mover_mate(mate_before, is_white)
     mate_after_m = _mover_mate(mate_after, is_white)
     allows_mate = mate_after_m is not None and mate_after_m < 0 and (mate_before_m is None or mate_before_m >= 0)
-    # named blunder lines like Fool's Mate appear in ECO TSVs, so never excuse forced mates or big drops as book
+    # named blunder lines appear in ECO TSVs, so never excuse forced mates or big drops as book
     effective_book = is_book and not allows_mate and win_loss <= 10.0
 
     best_pv = list(top_before.pv) if top_before else []
@@ -152,10 +187,28 @@ def _build_move_record(
     }
 
 
-def summarize_moves(move_reviews: list[dict[str, Any]]) -> tuple[float, float, float, float, dict[str, Any]]:
+def summarize_moves(
+    move_reviews: list[dict[str, Any]],
+    *,
+    book_ply: int = 0,
+    white_elo: int | None = None,
+    black_elo: int | None = None,
+) -> tuple[float, float, float, float, dict[str, Any]]:
     sides: dict[str, dict[str, Any]] = {
-        "white": {"wins": [], "accs": [], "cp_losses": [], "counts": Counter()},
-        "black": {"wins": [], "accs": [], "cp_losses": [], "counts": Counter()},
+        "white": {
+            "wins": [],
+            "accs": [],
+            "cp_losses": [],
+            "counts": Counter(),
+            "phases": {"opening": [], "middlegame": [], "endgame": []},
+        },
+        "black": {
+            "wins": [],
+            "accs": [],
+            "cp_losses": [],
+            "counts": Counter(),
+            "phases": {"opening": [], "middlegame": [], "endgame": []},
+        },
     }
     for m in move_reviews:
         side = sides[m["color"]]
@@ -164,6 +217,7 @@ def summarize_moves(move_reviews: list[dict[str, Any]]) -> tuple[float, float, f
             continue
         side["wins"].append(m["win_pct_before"])
         side["accs"].append(m["move_accuracy"])
+        side["phases"][_move_phase(m, book_ply)].append(m["move_accuracy"])
         is_white = m["color"] == "white"
         before_cp = clamp_cp_for_acpl(m["eval_before_cp"], m["mate_before"])
         after_cp = clamp_cp_for_acpl(m["eval_after_cp"], m["mate_after"])
@@ -175,6 +229,18 @@ def summarize_moves(move_reviews: list[dict[str, Any]]) -> tuple[float, float, f
     white_acpl = compute_acpl(sides["white"]["cp_losses"])
     black_acpl = compute_acpl(sides["black"]["cp_losses"])
 
+    def _phase_avg(vals: list[float]) -> float | None:
+        return round(sum(vals) / len(vals), 1) if vals else None
+
+    phase_accuracy = {
+        "white": {k: _phase_avg(v) for k, v in sides["white"]["phases"].items()},
+        "black": {k: _phase_avg(v) for k, v in sides["black"]["phases"].items()},
+    }
+    estimated_elo = {
+        "white": _estimate_perf_elo(white_acc, black_elo),
+        "black": _estimate_perf_elo(black_acc, white_elo),
+    }
+
     key_moments = sorted(
         [m for m in move_reviews if m["classification"] in KEY_GRADES],
         key=lambda m: (
@@ -185,6 +251,8 @@ def summarize_moves(move_reviews: list[dict[str, Any]]) -> tuple[float, float, f
     summary = {
         "white": dict(sides["white"]["counts"]),
         "black": dict(sides["black"]["counts"]),
+        "phase_accuracy": phase_accuracy,
+        "estimated_elo": estimated_elo,
         "key_moments": [
             {
                 "ply": m["ply"],
@@ -220,9 +288,9 @@ def review_game(
     opening = openings.detect_opening(moves_uci)
     total = len(moves_meta)
 
-    # evaluate each unique position once so adjacent plies share evals and the chart has no flat gaps
+    # evaluate backward from the final position so Stockfish reuses hash entries along the game
     positions: dict[int, list[EngineLine]] = {}
-    needed_indices = list(range(0, total + 1))
+    needed_indices = list(range(total, -1, -1))
 
     for step, pos_idx in enumerate(needed_indices, start=1):
         if cancel_event is not None and cancel_event.is_set():
@@ -258,7 +326,12 @@ def review_game(
             move["headline"] = headline
             move["explanation"] = detail
 
-    white_acc, black_acc, white_acpl, black_acpl, summary = summarize_moves(move_reviews)
+    white_acc, black_acc, white_acpl, black_acpl, summary = summarize_moves(
+        move_reviews,
+        book_ply=opening.book_ply,
+        white_elo=game.get("white_elo"),
+        black_elo=game.get("black_elo"),
+    )
     review_meta = {
         "engine_name": engine.engine_name or "Stockfish",
         "depth": depth,
@@ -299,7 +372,6 @@ def deep_review_key_moments(
     )
     selected = candidates[:max_positions]
     if not selected:
-        # fall back to the biggest eval drops so the user always sees deeper verification
         non_book = [m for m in move_reviews if m["classification"] != "book"]
         selected = sorted(non_book, key=lambda m: -m["win_loss"])[: min(4, len(non_book))]
 
@@ -347,5 +419,95 @@ def deep_review_key_moments(
             on_progress(idx, total, rebuilt)
 
     all_moves = [by_ply[k] for k in sorted(by_ply)]
-    white_acc, black_acc, white_acpl, black_acpl, summary = summarize_moves(all_moves)
+    white_acc, black_acc, white_acpl, black_acpl, summary = summarize_moves(
+        all_moves,
+        book_ply=int(review.get("book_ply") or 0),
+    )
     return updated_moves, cached_evals, white_acc, black_acc, white_acpl, black_acpl, summary
+
+
+def _fmt_pgn_eval(cp: int | None, mate: int | None) -> str | None:
+    if mate is not None:
+        return f"#{mate}"
+    if cp is not None:
+        return f"{cp / 100:.2f}"
+    return None
+
+
+def _fmt_pgn_clk(seconds: float | None) -> str | None:
+    if seconds is None:
+        return None
+    total = max(0, int(round(seconds)))
+    h = total // 3600
+    m = (total % 3600) // 60
+    s = total % 60
+    return f"{h}:{m:02d}:{s:02d}"
+
+
+def export_annotated_pgn(game: dict[str, Any], review: dict[str, Any]) -> str:
+    """Export a game with [%eval], [%clk], NAG glyphs, notes, and best-line variations."""
+    pgn_game = chess.pgn.Game()
+    pgn_game.headers["Event"] = "TotoFish Review"
+    pgn_game.headers["Site"] = game.get("url") or game.get("source") or "Local"
+    if game.get("played_at"):
+        pgn_game.headers["Date"] = game["played_at"][:10].replace("-", ".")
+    pgn_game.headers["White"] = game["white_player"]
+    pgn_game.headers["Black"] = game["black_player"]
+    if game.get("white_elo"):
+        pgn_game.headers["WhiteElo"] = str(game["white_elo"])
+    if game.get("black_elo"):
+        pgn_game.headers["BlackElo"] = str(game["black_elo"])
+    if game.get("time_control"):
+        pgn_game.headers["TimeControl"] = str(game["time_control"])
+    if review.get("eco") or game.get("eco"):
+        pgn_game.headers["ECO"] = str(review.get("eco") or game.get("eco"))
+    if review.get("opening_name") or game.get("opening_name"):
+        pgn_game.headers["Opening"] = str(review.get("opening_name") or game.get("opening_name"))
+    pgn_game.headers["Result"] = game["result"]
+    pgn_game.headers["Annotator"] = f"TotoFish ({review.get('engine_name', 'Stockfish')} d{review.get('depth', 0)})"
+
+    node: chess.pgn.GameNode = pgn_game
+    for m in review.get("moves") or []:
+        board_before = chess.Board(m["fen_before"])
+        move = chess.Move.from_uci(m["uci"])
+        if move not in board_before.legal_moves:
+            break
+
+        comments: list[str] = []
+        ev = _fmt_pgn_eval(m.get("eval_after_cp"), m.get("mate_after"))
+        if ev is not None:
+            comments.append(f"[%eval {ev}]")
+        clk = _fmt_pgn_clk(m.get("clock_seconds"))
+        if clk is not None:
+            comments.append(f"[%clk {clk}]")
+        cls = m.get("classification")
+        if cls in ("brilliant", "great", "inaccuracy", "mistake", "missed_win", "blunder"):
+            note = f"{m.get('headline')}. {m.get('explanation')}".strip()
+            if note:
+                comments.append(note)
+
+        prev_node = node
+        node = node.add_main_variation(move, comment=" ".join(comments))
+        if cls in NAG_BY_GRADE:
+            node.nags.add(NAG_BY_GRADE[cls])
+
+        best_pv = m.get("best_pv") or []
+        if (
+            cls in ("inaccuracy", "mistake", "missed_win", "blunder")
+            and best_pv
+            and best_pv[0] != m["uci"]
+        ):
+            sim = board_before.copy(stack=False)
+            var_node: chess.pgn.GameNode = prev_node
+            for uci in best_pv[:6]:
+                try:
+                    bm = chess.Move.from_uci(uci)
+                except ValueError:
+                    break
+                if bm not in sim.legal_moves:
+                    break
+                var_node = var_node.add_variation(bm)
+                sim.push(bm)
+
+    exporter = chess.pgn.StringExporter(headers=True, variations=True, comments=True)
+    return pgn_game.accept(exporter)

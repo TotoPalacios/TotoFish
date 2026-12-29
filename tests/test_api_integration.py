@@ -103,8 +103,34 @@ def test_api_end_to_end_review_and_deep_dive(tmp_path: Path) -> None:
         assert diag["overview"]["reviewed_games"] == 2
         assert len(diag["opening_bleed"]) >= 1
         assert len(diag["time_trouble"]["clock_buckets"]) == 4
+        assert "activity" in diag and len(diag["activity"]["days"]) == 7
 
-        # drills generation + attempt + woodpecker cycle
+        # annotated PGN export & personal explorer
+        pgn_resp = client.get(f"/api/games/{game_id}/annotated-pgn")
+        assert pgn_resp.status_code == 200
+        assert "[%eval " in pgn_resp.text
+        assert '[Annotator "TotoFish' in pgn_resp.text
+
+        exp_resp = client.get(
+            "/api/explorer",
+            params={"fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "source": "personal"},
+        ).json()
+        assert exp_resp["available"] is True
+        assert exp_resp["white"] + exp_resp["draws"] + exp_resp["black"] == 2
+
+        # repertoire CRUD, move add, due list, and SRS rating
+        rep = client.post("/api/repertoires", json={"name": "Test Rep", "color": "white"}).json()["repertoire"]
+        added = client.post(
+            f"/api/repertoires/{rep['id']}/moves",
+            json={"fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "move_uci": "e2e4", "comment": "Main"},
+        ).json()
+        assert added["created"] is True
+        due = client.get(f"/api/repertoires/{rep['id']}/due").json()["nodes"]
+        assert len(due) == 1
+        rated = client.post(f"/api/repertoires/{rep['id']}/nodes/{due[0]['id']}/review", json={"rating": 3}).json()
+        assert rated["node"]["reps"] == 1
+
+        # drills generation + attempt + woodpecker cycle with groups
         gen = client.post("/api/drills/generate", json={"min_pv_gap_win": 3.0}).json()
         assert gen["total_drills"] >= 1
         drills = client.get("/api/drills").json()["drills"]
@@ -117,6 +143,8 @@ def test_api_end_to_end_review_and_deep_dive(tmp_path: Path) -> None:
 
         wp = client.post("/api/woodpecker", json={"name": "Test Set", "size": 5}).json()["cycle"]
         assert wp["status"] == "active"
+        wp_list = client.get("/api/woodpecker").json()
+        assert len(wp_list["groups"]) == 1
 
         # conversion sparring move via isolated Stockfish UCI_LimitStrength instance
         spar = client.post(

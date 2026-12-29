@@ -11,18 +11,25 @@ from typing import Any, AsyncIterator
 import chess
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from totofish import __version__
 from totofish.analysis.batch import BatchReviewManager
-from totofish.analysis.diagnostics import compute_diagnostics
+from totofish.analysis.diagnostics import compute_diagnostics, summarize_woodpecker_groups
 from totofish.analysis.drills import compute_sm2, extract_drills_from_review
 from totofish.analysis.explainer import RuleBasedExplainer
+from totofish.analysis.explorer import lookup_opening_explorer, lookup_tablebase, query_personal_explorer
 from totofish.analysis.llm_explainer import LlmMoveNarrator, check_llm_connection
 from totofish.analysis.openings import OpeningBook
-from totofish.analysis.reviewer import deep_review_key_moments, review_game
+from totofish.analysis.repertoire import (
+    add_repertoire_move,
+    compute_repertoire_srs,
+    export_repertoire_pgn,
+    import_repertoire_pgn,
+)
+from totofish.analysis.reviewer import deep_review_key_moments, export_annotated_pgn, review_game
 from totofish.config import AppPaths, EngineSettings
 from totofish.db.store import Store
 from totofish.engine.installer import detect_stockfish, install_stockfish, verify_stockfish
@@ -103,7 +110,30 @@ class WoodpeckerCreateRequest(BaseModel):
     name: str = "Woodpecker Set"
     size: int = Field(default=20, ge=1, le=200)
     player: str | None = None
+    tag: str | None = None
+    color: str | None = None
+    min_pv_gap_win: float | None = Field(default=None, ge=0.0, le=60.0)
     drill_ids: list[int] | None = None
+
+
+class RepertoireCreateRequest(BaseModel):
+    name: str
+    color: str = "white"
+    root_fen: str | None = None
+
+
+class RepertoireMoveRequest(BaseModel):
+    fen: str
+    move_uci: str
+    comment: str = ""
+
+
+class RepertoireImportPgnRequest(BaseModel):
+    pgn: str
+
+
+class RepertoireReviewRequest(BaseModel):
+    rating: int = Field(ge=1, le=4)
 
 
 class SparringMoveRequest(BaseModel):
@@ -640,6 +670,136 @@ def create_app(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
+    @app.get("/api/games/{game_id}/annotated-pgn")
+    async def api_annotated_pgn(game_id: int) -> PlainTextResponse:
+        game = store.get_game(game_id)
+        if not game:
+            raise HTTPException(status_code=404, detail="Game not found.")
+        review = store.get_latest_review(game_id)
+        if not review:
+            raise HTTPException(status_code=400, detail="Run a game review before exporting annotated PGN.")
+        pgn_text = export_annotated_pgn(game, review)
+        return PlainTextResponse(
+            content=pgn_text,
+            media_type="application/x-chess-pgn",
+            headers={"Content-Disposition": f'attachment; filename="totofish-game-{game_id}.pgn"'},
+        )
+
+    @app.get("/api/explorer")
+    async def api_explorer(
+        fen: str = Query(...),
+        source: str = Query(default="personal"),
+        player: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        try:
+            chess.Board(fen)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid FEN: {exc}") from exc
+        if source == "personal":
+            return query_personal_explorer(store, fen, player=player or None)
+        return await asyncio.to_thread(lookup_opening_explorer, fen, source)
+
+    @app.get("/api/tablebase")
+    async def api_tablebase(fen: str = Query(...)) -> dict[str, Any]:
+        try:
+            chess.Board(fen)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid FEN: {exc}") from exc
+        res = await asyncio.to_thread(lookup_tablebase, fen)
+        if res is None:
+            return {"available": False, "eligible": False, "category": None, "dtm": None, "dtz": None, "moves": []}
+        return {**res, "eligible": True}
+
+    # opening repertoire builder & SRS trainer
+    @app.get("/api/repertoires")
+    async def api_list_repertoires() -> dict[str, Any]:
+        return {"repertoires": store.list_repertoires()}
+
+    @app.post("/api/repertoires")
+    async def api_create_repertoire(body: RepertoireCreateRequest) -> dict[str, Any]:
+        root_fen = (body.root_fen or chess.STARTING_FEN).strip()
+        try:
+            chess.Board(root_fen)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid root FEN: {exc}") from exc
+        rep = store.create_repertoire(body.name, body.color, root_fen)
+        return {"repertoire": rep}
+
+    @app.get("/api/repertoires/{rep_id}")
+    async def api_get_repertoire(rep_id: int) -> dict[str, Any]:
+        rep = store.get_repertoire(rep_id)
+        if not rep:
+            raise HTTPException(status_code=404, detail="Repertoire not found.")
+        return {"repertoire": rep, "nodes": store.list_repertoire_nodes(rep_id)}
+
+    @app.delete("/api/repertoires/{rep_id}")
+    async def api_delete_repertoire(rep_id: int) -> dict[str, Any]:
+        if not store.delete_repertoire(rep_id):
+            raise HTTPException(status_code=404, detail="Repertoire not found.")
+        return {"deleted": True}
+
+    @app.post("/api/repertoires/{rep_id}/moves")
+    async def api_add_repertoire_move(rep_id: int, body: RepertoireMoveRequest) -> dict[str, Any]:
+        if not store.get_repertoire(rep_id):
+            raise HTTPException(status_code=404, detail="Repertoire not found.")
+        try:
+            node, created = add_repertoire_move(store, rep_id, body.fen, body.move_uci, body.comment)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"node": node, "created": created, "repertoire": store.get_repertoire(rep_id)}
+
+    @app.delete("/api/repertoires/{rep_id}/moves/{node_id}")
+    async def api_delete_repertoire_move(rep_id: int, node_id: int) -> dict[str, Any]:
+        if not store.delete_repertoire_node(rep_id, node_id):
+            raise HTTPException(status_code=404, detail="Repertoire move not found.")
+        return {"deleted": True, "repertoire": store.get_repertoire(rep_id)}
+
+    @app.post("/api/repertoires/{rep_id}/import-pgn")
+    async def api_import_repertoire_pgn(rep_id: int, body: RepertoireImportPgnRequest) -> dict[str, Any]:
+        if not store.get_repertoire(rep_id):
+            raise HTTPException(status_code=404, detail="Repertoire not found.")
+        if not body.pgn.strip():
+            raise HTTPException(status_code=400, detail="PGN text is empty.")
+        stats = import_repertoire_pgn(store, rep_id, body.pgn)
+        return {**stats, "repertoire": store.get_repertoire(rep_id)}
+
+    @app.get("/api/repertoires/{rep_id}/export-pgn")
+    async def api_export_repertoire_pgn(rep_id: int) -> PlainTextResponse:
+        if not store.get_repertoire(rep_id):
+            raise HTTPException(status_code=404, detail="Repertoire not found.")
+        text = export_repertoire_pgn(store, rep_id)
+        return PlainTextResponse(
+            content=text,
+            media_type="application/x-chess-pgn",
+            headers={"Content-Disposition": f'attachment; filename="totofish-repertoire-{rep_id}.pgn"'},
+        )
+
+    @app.get("/api/repertoires/{rep_id}/due")
+    async def api_repertoire_due(rep_id: int, limit: int = Query(default=100, ge=1, le=500)) -> dict[str, Any]:
+        rep = store.get_repertoire(rep_id)
+        if not rep:
+            raise HTTPException(status_code=404, detail="Repertoire not found.")
+        return {"repertoire": rep, "nodes": store.list_due_repertoire_nodes(rep_id, limit=limit)}
+
+    @app.post("/api/repertoires/{rep_id}/nodes/{node_id}/review")
+    async def api_review_repertoire_node(
+        rep_id: int,
+        node_id: int,
+        body: RepertoireReviewRequest,
+    ) -> dict[str, Any]:
+        node = store.get_repertoire_node(rep_id, node_id)
+        if not node:
+            raise HTTPException(status_code=404, detail="Repertoire move not found.")
+        srs = compute_repertoire_srs(
+            reps=node["reps"],
+            interval_days=node["interval_days"],
+            ease_factor=node["ease_factor"],
+            lapses=node["lapses"],
+            rating=body.rating,
+        )
+        updated = store.update_repertoire_node_srs(node_id, srs)
+        return {"node": updated, "repertoire": store.get_repertoire(rep_id)}
+
     # pillar 3: diagnostics & background batch review
     @app.get("/api/diagnostics")
     async def api_diagnostics(
@@ -660,6 +820,7 @@ def create_app(
         )
         data["players"] = store.list_players(limit=25)
         data["batch"] = batch.status()
+        data["activity"] = store.get_activity_summary()
         return data
 
     @app.post("/api/batch-review/start")
@@ -742,18 +903,31 @@ def create_app(
 
     @app.get("/api/woodpecker")
     async def api_list_woodpecker() -> dict[str, Any]:
-        return {"cycles": store.list_woodpecker_cycles()}
+        cycles = store.list_woodpecker_cycles()
+        return {"cycles": cycles, "groups": summarize_woodpecker_groups(cycles)}
 
     @app.post("/api/woodpecker")
     async def api_create_woodpecker(body: WoodpeckerCreateRequest) -> dict[str, Any]:
         if body.drill_ids:
             ids = body.drill_ids
         else:
-            drills = store.list_drills(player=body.player or None, limit=body.size)
+            drills = store.list_drills(
+                player=body.player or None,
+                tag=body.tag or None,
+                color=body.color if body.color in ("white", "black") else None,
+                min_pv_gap=body.min_pv_gap_win,
+                limit=body.size,
+            )
             ids = [d["id"] for d in drills]
         if not ids:
-            raise HTTPException(status_code=400, detail="No drills available to create a Woodpecker set.")
-        cycle = store.create_woodpecker_cycle(body.name, ids)
+            raise HTTPException(status_code=400, detail="No matching drills available for that Woodpecker filter.")
+        cycle = store.create_woodpecker_cycle(
+            body.name,
+            ids,
+            theme_tag=body.tag or None,
+            color_filter=body.color if body.color in ("white", "black") else None,
+            min_pv_gap=body.min_pv_gap_win,
+        )
         return {"cycle": cycle}
 
     @app.get("/api/woodpecker/{cycle_id}")
