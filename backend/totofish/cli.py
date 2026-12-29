@@ -12,7 +12,7 @@ from totofish.analysis.drills import extract_drills_from_review
 from totofish.analysis.explainer import RuleBasedExplainer
 from totofish.analysis.openings import OpeningBook
 from totofish.analysis.reviewer import review_game
-from totofish.config import AppPaths, EngineSettings
+from totofish.config import VALID_REVIEW_MODES, AppPaths, EngineSettings
 from totofish.db.store import Store
 from totofish.engine.installer import detect_stockfish, install_stockfish, verify_stockfish
 from totofish.engine.uci import StockfishService
@@ -64,6 +64,7 @@ def cmd_doctor(_: argparse.Namespace) -> int:
     print(f"Data dir:  {paths.data_dir}")
     print(f"Database:  {paths.db_path}")
     print(f"Threads:   {settings.threads} | Hash: {settings.hash_mb} MB | Review depth: {settings.review_depth}")
+    print(f"Workers:   {settings.review_workers} | Mode: {settings.review_mode}")
 
     binary = detect_stockfish(settings.stockfish_path, paths.bin_dir)
     if not binary:
@@ -84,19 +85,28 @@ def cmd_batch_review(args: argparse.Namespace) -> int:
     store = Store(paths.db_path)
     settings = EngineSettings.from_dict(store.get_settings())
     engine = StockfishService(settings, paths.bin_dir)
-    depth = args.depth or settings.review_depth
+    mode = args.mode or settings.review_mode
+    depth = args.depth if args.depth is not None else (settings.review_depth if mode == "exact" else None)
     try:
         games = store.list_unreviewed_games(limit=args.limit, player=args.player)
         if not games:
             print("No unreviewed games found.")
             return 0
-        print(f"Reviewing {len(games)} game(s) at depth {depth}...")
+        print(f"Reviewing {len(games)} game(s) in {mode} mode ({settings.review_workers} workers)...")
         openings = OpeningBook.default()
         explainer = RuleBasedExplainer()
         drills_created = 0
         for idx, game in enumerate(games, start=1):
             label = f"{game['white_player']} vs {game['black_player']}"
-            meta, moves = review_game(game, engine, openings, explainer, depth=depth)
+            meta, moves = review_game(
+                game,
+                engine,
+                openings,
+                explainer,
+                depth=depth,
+                mode=mode,
+                eval_cache=store,
+            )
             store.save_review(game["id"], meta, moves)
             saved = store.get_latest_review(game["id"])
             if saved:
@@ -104,10 +114,12 @@ def cmd_batch_review(args: argparse.Namespace) -> int:
                     _, is_new = store.upsert_drill(drill)
                     if is_new:
                         drills_created += 1
+            timing = (meta.get("summary") or {}).get("timing") or {}
+            elapsed_s = float(timing.get("elapsed_ms", 0)) / 1000.0
             print(
                 f"[{idx}/{len(games)}] {label} - "
                 f"W {meta['white_accuracy']:.1f}% / B {meta['black_accuracy']:.1f}% "
-                f"({meta['eco'] or '-'} {meta['opening_name'] or ''})"
+                f"({elapsed_s:.2f}s, avg d{timing.get('avg_depth', '-')}, {meta['eco'] or '-'} {meta['opening_name'] or ''})"
             )
         print(f"Done. Created {drills_created} new drill(s).")
         return 0
@@ -135,6 +147,7 @@ def build_parser() -> argparse.ArgumentParser:
     batch = sub.add_parser("batch-review", help="Review unreviewed games and extract blunder drills")
     batch.add_argument("--limit", type=int, default=50)
     batch.add_argument("--depth", type=int, default=None)
+    batch.add_argument("--mode", choices=list(VALID_REVIEW_MODES), default=None)
     batch.add_argument("--player", default=None)
     batch.set_defaults(func=cmd_batch_review)
     return parser

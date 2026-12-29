@@ -29,7 +29,12 @@ from totofish.analysis.repertoire import (
     export_repertoire_pgn,
     import_repertoire_pgn,
 )
-from totofish.analysis.reviewer import deep_review_key_moments, export_annotated_pgn, review_game
+from totofish.analysis.reviewer import (
+    ReviewCancelledError,
+    deep_review_key_moments,
+    export_annotated_pgn,
+    review_game,
+)
 from totofish.config import AppPaths, EngineSettings
 from totofish.db.store import Store
 from totofish.engine.installer import detect_stockfish, install_stockfish, verify_stockfish
@@ -44,6 +49,8 @@ DEFAULT_FRONTEND_DIST = Path(__file__).resolve().parents[3] / "frontend" / "dist
 class SettingsUpdate(BaseModel):
     stockfish_path: str | None = None
     threads: int | None = Field(default=None, ge=1, le=128)
+    review_workers: int | None = Field(default=None, ge=0, le=32)
+    review_mode: str | None = None
     hash_mb: int | None = Field(default=None, ge=16, le=65536)
     review_depth: int | None = Field(default=None, ge=6, le=36)
     deep_depth: int | None = Field(default=None, ge=10, le=50)
@@ -78,6 +85,8 @@ class LichessImportRequest(BaseModel):
 
 class ReviewRequest(BaseModel):
     depth: int | None = Field(default=None, ge=6, le=36)
+    mode: str | None = None
+    node_limit: int | None = Field(default=None, ge=5000, le=50_000_000)
 
 
 class DeepReviewRequest(BaseModel):
@@ -88,6 +97,7 @@ class DeepReviewRequest(BaseModel):
 
 class BatchReviewStartRequest(BaseModel):
     depth: int | None = Field(default=None, ge=6, le=36)
+    mode: str | None = None
     limit: int = Field(default=50, ge=1, le=500)
     source: str | None = None
     player: str | None = None
@@ -201,6 +211,7 @@ def _engine_status(engine: StockfishService, settings: EngineSettings, bin_dir: 
 def create_app(
     paths: AppPaths | None = None,
     frontend_dist: Path | None = None,
+    prewarm: bool = True,
 ) -> FastAPI:
     app_paths = paths or AppPaths.default()
     app_paths.ensure_dirs()
@@ -214,6 +225,8 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        if prewarm:
+            engine.warm_pool_async()
         try:
             yield
         finally:
@@ -278,6 +291,8 @@ def create_app(
         persist["default_lichess_user"] = merged.get("default_lichess_user", "")
         store.update_settings(persist)
         await asyncio.to_thread(engine.reconfigure, new_engine_settings)
+        if prewarm:
+            engine.warm_pool_async()
         return _public_settings(persist)
 
     @app.post("/api/settings/test-llm")
@@ -400,6 +415,7 @@ def create_app(
     @app.post("/api/games/{game_id}/review")
     async def run_review(
         game_id: int,
+        request: Request,
         body: ReviewRequest | None = None,
         stream: bool = Query(default=True),
     ) -> Any:
@@ -407,21 +423,34 @@ def create_app(
         if not game:
             raise HTTPException(status_code=404, detail="Game not found.")
         current = _load_engine_settings(store)
-        depth = body.depth if body and body.depth else current.review_depth
+        if body and body.mode:
+            req_mode: str | None = body.mode
+        elif body and body.depth is not None:
+            req_mode = None
+        else:
+            req_mode = current.review_mode
+        req_depth = (
+            body.depth
+            if (body and body.depth is not None)
+            else (current.review_depth if req_mode in (None, "exact") else None)
+        )
+        req_nodes = body.node_limit if body else None
         narrator = LlmMoveNarrator(current) if (current.llm_enabled and current.llm_auto_key_moments) else None
 
         if not stream:
             try:
                 review_meta, move_reviews = await asyncio.to_thread(
-                    review_game,
-                    game,
-                    engine,
-                    openings,
-                    explainer,
-                    depth,
-                    None,
-                    None,
-                    narrator,
+                    lambda: review_game(
+                        game,
+                        engine,
+                        openings,
+                        explainer,
+                        depth=req_depth,
+                        llm_narrator=narrator,
+                        mode=req_mode,
+                        node_limit=req_nodes,
+                        eval_cache=store,
+                    )
                 )
             except Exception as exc:
                 raise HTTPException(status_code=500, detail=str(exc)) from exc
@@ -432,6 +461,7 @@ def create_app(
 
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
+        cancel_event = threading.Event()
 
         def emit(event: str, payload: dict[str, Any]) -> None:
             loop.call_soon_threadsafe(queue.put_nowait, (event, payload))
@@ -443,17 +473,23 @@ def create_app(
                     engine,
                     openings,
                     explainer,
-                    depth=depth,
+                    depth=req_depth,
                     on_progress=lambda done, total, _: emit(
                         "progress",
                         {"done": done, "total": total, "percent": round(done / max(1, total) * 100, 1)},
                     ),
+                    cancel_event=cancel_event,
                     llm_narrator=narrator,
+                    mode=req_mode,
+                    node_limit=req_nodes,
+                    eval_cache=store,
                 )
                 store.save_review(game_id, review_meta, move_reviews)
                 saved = store.get_latest_review(game_id)
                 _auto_extract_drills(game, saved)
                 emit("done", {"review": saved})
+            except ReviewCancelledError:
+                pass
             except Exception as exc:
                 emit("error", {"message": str(exc)})
             finally:
@@ -462,12 +498,21 @@ def create_app(
         threading.Thread(target=worker, daemon=True).start()
 
         async def event_stream() -> AsyncIterator[str]:
-            while True:
-                item = await queue.get()
-                if item is None:
-                    break
-                event, payload = item
-                yield _sse(event, payload)
+            try:
+                while True:
+                    if await request.is_disconnected():
+                        cancel_event.set()
+                        break
+                    try:
+                        item = await asyncio.wait_for(queue.get(), timeout=0.4)
+                    except asyncio.TimeoutError:
+                        continue
+                    if item is None:
+                        break
+                    event, payload = item
+                    yield _sse(event, payload)
+            finally:
+                cancel_event.set()
 
         return StreamingResponse(
             event_stream(),
@@ -826,9 +871,16 @@ def create_app(
     @app.post("/api/batch-review/start")
     async def api_batch_start(body: BatchReviewStartRequest | None = None) -> dict[str, Any]:
         current = _load_engine_settings(store)
-        depth = body.depth if body and body.depth else current.review_depth
+        if body and body.mode:
+            req_mode: str | None = body.mode
+        elif body and body.depth is not None:
+            req_mode = None
+        else:
+            req_mode = current.review_mode
+        depth = body.depth if (body and body.depth is not None) else current.review_depth
         return batch.start(
             depth=depth,
+            mode=req_mode,
             limit=body.limit if body else 50,
             source=body.source if body else None,
             player=body.player if body else None,

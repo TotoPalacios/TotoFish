@@ -71,6 +71,8 @@ export function App() {
   const [settings, setSettings] = useState<AppSettings>({
     stockfish_path: null,
     threads: 2,
+    review_workers: 4,
+    review_mode: 'fast',
     hash_mb: 256,
     review_depth: 18,
     deep_depth: 26,
@@ -104,6 +106,7 @@ export function App() {
   const [showImport, setShowImport] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
 
+  const [reviewMode, setReviewMode] = useState<AppSettings['review_mode']>('fast')
   const [reviewDepth, setReviewDepth] = useState(18)
   const [isReviewing, setIsReviewing] = useState(false)
   const [reviewProgress, setReviewProgress] = useState<ReviewProgress | null>(null)
@@ -114,7 +117,7 @@ export function App() {
 
   const [deepTargetDepth, setDeepTargetDepth] = useState(26)
   const [deepMultipv, setDeepMultipv] = useState(3)
-  const [deepAutoFollow, setDeepAutoFollow] = useState(false)
+  const [deepAutoFollow, setDeepAutoFollow] = useState(true)
   const [deepRunning, setDeepRunning] = useState(false)
   const [deepSnapshot, setDeepSnapshot] = useState<DeepDiveSnapshot | null>(null)
   const [deepError, setDeepError] = useState<string | null>(null)
@@ -191,6 +194,7 @@ export function App() {
     void fetchSettings()
       .then((s) => {
         setSettings(s)
+        setReviewMode(s.review_mode || 'fast')
         setReviewDepth(s.review_depth)
         setDeepTargetDepth(s.deep_depth)
         setDeepMultipv(s.deep_multipv)
@@ -296,7 +300,7 @@ export function App() {
     if (view !== 'analyze' || activeTab !== 'deep' || !deepAutoFollow || !engine?.available) return
     const timer = window.setTimeout(() => {
       void startDeepDive(activeFen, false)
-    }, 180)
+    }, 60)
     return () => window.clearTimeout(timer)
   }, [view, activeTab, deepAutoFollow, activeFen, engine?.available, startDeepDive])
 
@@ -441,7 +445,7 @@ export function App() {
     try {
       await streamReview(
         selectedGameId,
-        reviewDepth,
+        { mode: reviewMode, depth: reviewMode === 'exact' ? reviewDepth : undefined },
         {
           onProgress: (p) => setReviewProgress(p),
           onDone: (rev) => {
@@ -744,6 +748,7 @@ export function App() {
         <DiagnosticsView
           engineAvailable={Boolean(engine?.available)}
           defaultDepth={settings.review_depth}
+          defaultMode={settings.review_mode || 'fast'}
           defaultPlayer={settings.default_chesscom_user || ''}
           onInspectMove={handleInspectMove}
           onSparPosition={handleSparPosition}
@@ -893,6 +898,8 @@ export function App() {
             currentPly={currentPly}
             activeFen={activeFen}
             engineAvailable={Boolean(engine?.available)}
+            reviewMode={reviewMode}
+            onReviewModeChange={setReviewMode}
             reviewDepth={reviewDepth}
             onReviewDepthChange={setReviewDepth}
             isReviewing={isReviewing}
@@ -948,6 +955,7 @@ export function App() {
           onClose={() => setShowSettings(false)}
           onSaved={(saved, newEngine) => {
             setSettings(saved)
+            setReviewMode(saved.review_mode || 'fast')
             setReviewDepth(saved.review_depth)
             setDeepTargetDepth(saved.deep_depth)
             setDeepMultipv(saved.deep_multipv)

@@ -5,12 +5,13 @@ import {
   fetchDiagnostics,
   startBatchReview,
 } from '../api'
-import type { BatchReviewStatus, DiagnosticsResponse } from '../types'
+import type { BatchReviewStatus, DiagnosticsResponse, ReviewMode } from '../types'
 import { GRADE_META, formatClock, formatEval } from '../utils/chess'
 
 interface DiagnosticsViewProps {
   engineAvailable: boolean
   defaultDepth: number
+  defaultMode: ReviewMode
   defaultPlayer: string
   onInspectMove: (gameId: number, ply: number) => void
   onSparPosition: (fen: string, label: string, color: 'white' | 'black') => void
@@ -21,6 +22,7 @@ interface DiagnosticsViewProps {
 export function DiagnosticsView({
   engineAvailable,
   defaultDepth,
+  defaultMode,
   defaultPlayer,
   onInspectMove,
   onSparPosition,
@@ -30,7 +32,7 @@ export function DiagnosticsView({
   const [player, setPlayer] = useState(defaultPlayer || '')
   const [color, setColor] = useState<'all' | 'white' | 'black'>('all')
   const [timeClass, setTimeClass] = useState('all')
-  const [batchDepth, setBatchDepth] = useState(defaultDepth || 18)
+  const [batchMode, setBatchMode] = useState<ReviewMode>(defaultMode || 'fast')
   const [data, setData] = useState<DiagnosticsResponse | null>(null)
   const [batch, setBatch] = useState<BatchReviewStatus | null>(null)
   const [loading, setLoading] = useState(true)
@@ -77,7 +79,8 @@ export function DiagnosticsView({
     setError(null)
     try {
       const res = await startBatchReview({
-        depth: batchDepth,
+        mode: batchMode,
+        depth: batchMode === 'exact' ? defaultDepth || 18 : undefined,
         limit: 50,
         player: player || undefined,
       })
@@ -165,14 +168,14 @@ export function DiagnosticsView({
               <>
                 <select
                   className="select-compact"
-                  value={batchDepth}
-                  onChange={(e) => setBatchDepth(Number(e.target.value))}
-                  aria-label="Batch review depth"
+                  value={batchMode}
+                  onChange={(e) => setBatchMode(e.target.value as ReviewMode)}
+                  aria-label="Batch review speed"
                 >
-                  <option value={14}>d14 fast</option>
-                  <option value={16}>d16</option>
-                  <option value={18}>d18</option>
-                  <option value={20}>d20</option>
+                  <option value="ultra">Ultra (~1s/game)</option>
+                  <option value="fast">Fast (recommended)</option>
+                  <option value="strong">Strong (d22 bounded)</option>
+                  <option value="exact">Exact d{defaultDepth || 18}</option>
                 </select>
                 <button
                   type="button"

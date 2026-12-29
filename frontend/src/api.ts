@@ -127,7 +127,8 @@ export function fetchDiagnostics(params: {
 }
 
 export function startBatchReview(payload: {
-  depth: number
+  depth?: number
+  mode?: import('./types').ReviewMode
   limit: number
   player?: string
   source?: string
@@ -286,7 +287,7 @@ async function readSse(
 
 export async function streamReview(
   gameId: number,
-  depth: number,
+  options: { depth?: number; mode?: import('./types').ReviewMode },
   callbacks: {
     onProgress: (p: ReviewProgress) => void
     onDone: (review: GameReview) => void
@@ -294,10 +295,13 @@ export async function streamReview(
   },
   signal?: AbortSignal,
 ): Promise<void> {
+  const payload: Record<string, unknown> = {}
+  if (options.mode) payload.mode = options.mode
+  if (options.depth !== undefined) payload.depth = options.depth
   const resp = await fetch(`/api/games/${gameId}/review?stream=true`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ depth }),
+    body: JSON.stringify(payload),
     signal,
   })
   await readSse(

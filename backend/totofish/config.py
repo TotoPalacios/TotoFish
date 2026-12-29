@@ -6,6 +6,16 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 
+REVIEW_MODE_PRESETS: dict[str, dict[str, int | None]] = {
+    "ultra": {"depth": 16, "node_limit": 25_000, "pass2_depth": 14, "pass2_nodes": 20_000},
+    "fast": {"depth": 18, "node_limit": 50_000, "pass2_depth": 16, "pass2_nodes": 30_000},
+    "strong": {"depth": 22, "node_limit": 180_000, "pass2_depth": 18, "pass2_nodes": 50_000},
+    "exact": {"depth": 22, "node_limit": None, "pass2_depth": 18, "pass2_nodes": 120_000},
+}
+
+VALID_REVIEW_MODES = tuple(REVIEW_MODE_PRESETS.keys())
+
+
 def resolve_data_dir() -> Path:
     override = os.environ.get("TOTOFISH_DATA_DIR") or os.environ.get("TOTO_FISH_DATA_DIR")
     if override:
@@ -42,14 +52,24 @@ class AppPaths:
 
 
 def default_threads() -> int:
-    # leave half the logical cores free so the desktop stays responsive
-    return max(1, min(4, (os.cpu_count() or 2) // 2))
+    # keep one core free on larger machines so the UI stays responsive during Deep Dive
+    cores = os.cpu_count() or 2
+    return cores if cores <= 2 else max(2, min(12, cores - 1))
+
+
+def default_review_workers() -> int:
+    cores = os.cpu_count() or 2
+    if cores <= 4:
+        return max(1, cores)
+    return max(2, min(16, cores - 1))
 
 
 @dataclass
 class EngineSettings:
     stockfish_path: str | None = None
     threads: int = 0
+    review_workers: int = 0
+    review_mode: str = "fast"
     hash_mb: int = 256
     review_depth: int = 18
     deep_depth: int = 26
@@ -69,6 +89,10 @@ class EngineSettings:
     def __post_init__(self) -> None:
         if self.threads <= 0:
             self.threads = default_threads()
+        if self.review_workers <= 0:
+            self.review_workers = default_review_workers()
+        if self.review_mode not in REVIEW_MODE_PRESETS:
+            self.review_mode = "fast"
         if self.llm_provider not in ("ollama", "openai"):
             self.llm_provider = "ollama"
 
@@ -81,9 +105,16 @@ class EngineSettings:
         provider = str(data.get("llm_provider") or defaults.llm_provider).strip().lower()
         if provider not in ("ollama", "openai"):
             provider = "ollama"
+        mode = str(data.get("review_mode") or defaults.review_mode).strip().lower()
+        if mode not in REVIEW_MODE_PRESETS:
+            mode = "fast"
+        raw_workers = int(data.get("review_workers", 0) or 0)
+        review_workers = max(1, min(32, raw_workers)) if raw_workers > 0 else default_review_workers()
         return cls(
             stockfish_path=data.get("stockfish_path") or None,
             threads=int(data.get("threads", defaults.threads) or defaults.threads),
+            review_workers=review_workers,
+            review_mode=mode,
             hash_mb=max(16, int(data.get("hash_mb", defaults.hash_mb))),
             review_depth=max(6, min(36, int(data.get("review_depth", defaults.review_depth)))),
             deep_depth=max(10, min(50, int(data.get("deep_depth", defaults.deep_depth)))),

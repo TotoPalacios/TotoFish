@@ -80,6 +80,8 @@ export function EngineSettingsModal({
       const payload: Partial<AppSettings> = {
         stockfish_path: form.stockfish_path?.trim() || '',
         threads: Number(form.threads),
+        review_workers: Number(form.review_workers),
+        review_mode: form.review_mode,
         hash_mb: Number(form.hash_mb),
         review_depth: Number(form.review_depth),
         deep_depth: Number(form.deep_depth),
@@ -183,7 +185,36 @@ export function EngineSettingsModal({
 
               <div className="field-grid">
                 <div className="field">
-                  <label htmlFor="sf-rdepth">Default review depth</label>
+                  <label htmlFor="sf-mode">Default review speed</label>
+                  <select
+                    id="sf-mode"
+                    value={form.review_mode}
+                    onChange={(e) =>
+                      setForm({ ...form, review_mode: e.target.value as AppSettings['review_mode'] })
+                    }
+                  >
+                    <option value="ultra">Ultra (d16, 25k nodes)</option>
+                    <option value="fast">Fast (d18, 50k nodes)</option>
+                    <option value="strong">Strong (d22, 180k nodes)</option>
+                    <option value="exact">Exact (uncapped depth)</option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label htmlFor="sf-workers">Review workers (0 = auto)</label>
+                  <input
+                    id="sf-workers"
+                    type="number"
+                    min={0}
+                    max={32}
+                    value={form.review_workers}
+                    onChange={(e) => setForm({ ...form, review_workers: Number(e.target.value) })}
+                  />
+                </div>
+              </div>
+
+              <div className="field-grid">
+                <div className="field">
+                  <label htmlFor="sf-rdepth">Exact review depth</label>
                   <input
                     id="sf-rdepth"
                     type="number"

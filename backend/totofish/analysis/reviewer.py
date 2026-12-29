@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from collections import Counter
 from typing import Any, Callable, Protocol
 
@@ -18,7 +19,9 @@ from totofish.analysis.scoring import (
     move_accuracy,
     mover_win_pct,
 )
-from totofish.engine.uci import EngineLine
+from totofish.config import REVIEW_MODE_PRESETS
+from totofish.db.store import normalize_fen_key
+from totofish.engine.uci import EngineLine, terminal_score
 from totofish.importers.pgn import parse_pgn_game
 
 KEY_GRADES = ("brilliant", "great", "blunder", "missed_win", "mistake")
@@ -32,6 +35,10 @@ NAG_BY_GRADE: dict[str, int] = {
     "blunder": chess.pgn.NAG_BLUNDER,
 }
 
+BOOK_SANITY_NODES = 8_000
+MICRO_BATCH_SIZE = 4
+PASS2_BATCH_SIZE = 2
+
 
 class ReviewCancelledError(Exception):
     """Raised when a caller cancels an in-flight game review."""
@@ -41,6 +48,101 @@ class PositionAnalyzer(Protocol):
     engine_name: str
 
     def analyze_position(self, fen: str, depth: int, multipv: int = 2) -> list[EngineLine]: ...
+
+
+def resolve_review_profile(
+    mode: str | None,
+    depth: int | None,
+    node_limit: int | None,
+) -> dict[str, Any]:
+    if mode is not None and mode in REVIEW_MODE_PRESETS:
+        preset = REVIEW_MODE_PRESETS[mode]
+        target_depth = int(depth) if depth is not None else int(preset["depth"] or 18)
+        if mode == "exact":
+            target_nodes = node_limit
+            pass2_depth = min(target_depth, 18)
+            pass2_nodes = node_limit if node_limit is not None else 120_000
+        else:
+            target_nodes = node_limit if node_limit is not None else preset["node_limit"]
+            pass2_depth = min(target_depth, int(preset["pass2_depth"] or 16))
+            pass2_nodes = int(preset["pass2_nodes"] or 30_000)
+        return {
+            "mode": mode,
+            "depth": target_depth,
+            "node_limit": target_nodes,
+            "pass2_depth": pass2_depth,
+            "pass2_nodes": pass2_nodes,
+        }
+
+    # direct depth-only callers stay in exact mode for backwards compatibility
+    exact_depth = int(depth) if depth is not None else 18
+    return {
+        "mode": "exact",
+        "depth": exact_depth,
+        "node_limit": node_limit,
+        "pass2_depth": min(exact_depth, 16),
+        "pass2_nodes": node_limit if node_limit is not None else 80_000,
+    }
+
+
+def _lines_from_cache(entry: dict[str, Any]) -> list[EngineLine]:
+    out: list[EngineLine] = []
+    for idx, raw in enumerate(entry.get("lines") or [], start=1):
+        out.append(
+            EngineLine(
+                multipv=int(raw.get("multipv", idx)),
+                cp=raw.get("cp"),
+                mate=raw.get("mate"),
+                depth=int(raw.get("depth", entry.get("depth", 0))),
+                seldepth=int(raw.get("seldepth", 0)),
+                nodes=int(raw.get("nodes", entry.get("nodes", 0))),
+                nps=int(raw.get("nps", 0)),
+                pv=list(raw.get("pv") or []),
+                san_pv=list(raw.get("san_pv") or []),
+            )
+        )
+    return out
+
+
+def _cache_satisfies(
+    entry: dict[str, Any],
+    *,
+    depth: int,
+    multipv: int,
+    node_limit: int | None,
+) -> bool:
+    if not entry.get("lines"):
+        return False
+    if int(entry.get("multipv") or 1) < multipv:
+        return False
+    cached_depth = int(entry.get("depth") or 0)
+    cached_nodes = int(entry.get("nodes") or 0)
+    if node_limit is not None:
+        return cached_depth >= depth or cached_nodes >= int(node_limit * 0.85)
+    return cached_depth >= depth
+
+
+def _merge_pass2_lines(pass1: list[EngineLine], pass2: list[EngineLine]) -> list[EngineLine]:
+    if not pass2:
+        return pass1
+    if not pass1:
+        return pass2
+    p1_top = pass1[0]
+    p2_top = pass2[0]
+    keep_p1 = (p1_top.depth > p2_top.depth) or (
+        p1_top.depth == p2_top.depth and p1_top.nodes >= p2_top.nodes
+    )
+    top = p1_top if keep_p1 else p2_top
+    top_move = top.pv[0] if top.pv else None
+    merged = [top]
+    for candidate in pass2:
+        c_move = candidate.pv[0] if candidate.pv else None
+        if c_move and c_move != top_move:
+            merged.append(candidate)
+            break
+    if len(merged) == 1 and len(pass1) > 1:
+        merged.append(pass1[1])
+    return merged
 
 
 def _mover_mate(mate_white: int | None, is_white: bool) -> int | None:
@@ -269,6 +371,33 @@ def summarize_moves(
     return white_acc, black_acc, white_acpl, black_acpl, summary
 
 
+def _chunk_items(items: list[Any], size: int) -> list[list[Any]]:
+    return [items[i : i + size] for i in range(0, len(items), size)]
+
+
+def _run_jobs(
+    engine: PositionAnalyzer,
+    batches: list[list[tuple[Any, str, int, int, int | None]]],
+    *,
+    on_item: Callable[[Any, list[EngineLine]], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> dict[Any, list[EngineLine]]:
+    if hasattr(engine, "analyze_batch"):
+        return engine.analyze_batch(batches, on_item=on_item, cancel_event=cancel_event)
+
+    # fallback for simple mock analyzers in tests
+    out: dict[Any, list[EngineLine]] = {}
+    for batch in batches:
+        for key, fen, depth, multipv, _node_limit in batch:
+            if cancel_event is not None and cancel_event.is_set():
+                return out
+            lines = engine.analyze_position(fen, depth=depth, multipv=multipv)
+            out[key] = lines
+            if on_item is not None:
+                on_item(key, lines)
+    return out
+
+
 def review_game(
     game: dict[str, Any],
     engine: PositionAnalyzer,
@@ -278,41 +407,289 @@ def review_game(
     on_progress: Callable[[int, int, dict[str, Any] | None], None] | None = None,
     cancel_event: threading.Event | None = None,
     llm_narrator: Any | None = None,
+    *,
+    mode: str | None = None,
+    node_limit: int | None = None,
+    eval_cache: Any | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    t0 = time.perf_counter()
     parsed = parse_pgn_game(game["pgn"], source=game.get("source", "pgn"))
     if parsed is None or not parsed["moves"]:
         raise ValueError("Game PGN contains no playable moves.")
+
+    profile = resolve_review_profile(mode, depth, node_limit)
+    target_depth: int = profile["depth"]
+    target_nodes: int | None = profile["node_limit"]
+    pass2_depth: int = profile["pass2_depth"]
+    pass2_nodes: int | None = profile["pass2_nodes"]
 
     moves_meta: list[dict[str, Any]] = parsed["moves"]
     moves_uci = [m["uci"] for m in moves_meta]
     opening = openings.detect_opening(moves_uci)
     total = len(moves_meta)
 
-    # evaluate backward from the final position so Stockfish reuses hash entries along the game
-    positions: dict[int, list[EngineLine]] = {}
-    needed_indices = list(range(total, -1, -1))
+    fens = [m["fen_before"] for m in moves_meta] + [moves_meta[total - 1]["fen_after"]]
+    fen_keys = [normalize_fen_key(f) for f in fens]
 
-    for step, pos_idx in enumerate(needed_indices, start=1):
+    # pre-classify terminal positions, forced single-move positions, and duplicate transpositions
+    terminal_lines: dict[int, list[EngineLine]] = {}
+    forced_moves: dict[int, tuple[str, str]] = {}
+    key_to_indices: dict[str, list[int]] = {}
+    legal_counts: dict[str, int] = {}
+
+    for idx, fen in enumerate(fens):
+        board = chess.Board(fen)
+        if board.is_game_over():
+            cp, mate = terminal_score(board)
+            terminal_lines[idx] = [
+                EngineLine(multipv=1, cp=cp, mate=mate, depth=0, seldepth=0, nodes=0, nps=0, pv=[], san_pv=[])
+            ]
+            continue
+        lc = board.legal_moves.count()
+        fk = fen_keys[idx]
+        legal_counts[fk] = lc
+        if idx < total and lc == 1:
+            only_move = next(iter(board.legal_moves))
+            forced_moves[idx] = (only_move.uci(), board.san(only_move))
+            continue
+        key_to_indices.setdefault(fk, []).append(idx)
+
+    cached_rows: dict[str, dict[str, Any]] = {}
+    if eval_cache is not None and key_to_indices:
+        cached_rows = eval_cache.get_position_evals_batch(list(key_to_indices.keys()))
+
+    lines_by_key: dict[str, list[EngineLine]] = {}
+    book_only_keys: set[str] = set()
+    uncached_keys: list[str] = []
+    cache_hits = 0
+
+    for fk, indices in key_to_indices.items():
+        all_book = opening.book_ply > 0 and all(i < opening.book_ply for i in indices)
+        if all_book:
+            book_only_keys.add(fk)
+            req_d = min(target_depth, 10)
+            req_n = 6_000
+        else:
+            req_d = target_depth
+            req_n = target_nodes
+
+        entry = cached_rows.get(fk)
+        if entry is not None and _cache_satisfies(entry, depth=req_d, multipv=1, node_limit=req_n):
+            lines_by_key[fk] = _lines_from_cache(entry)
+            cache_hits += 1
+        else:
+            uncached_keys.append(fk)
+
+    # sort backward by latest occurrence so consecutive moves stay in one worker's TT
+    uncached_keys.sort(key=lambda fk: max(key_to_indices[fk]), reverse=True)
+
+    progress_lock = threading.Lock()
+    done_steps = cache_hits + len(terminal_lines) + len(forced_moves)
+    total_steps = max(1, len(key_to_indices) + len(terminal_lines) + len(forced_moves))
+
+    def _emit_step() -> None:
+        nonlocal done_steps
+        with progress_lock:
+            done_steps += 1
+            cur = done_steps
+            tot = total_steps
+        if on_progress:
+            on_progress(min(cur, tot), tot, None)
+
+    if on_progress and done_steps > 0:
+        on_progress(min(done_steps, total_steps), total_steps, None)
+
+    # pass 1: fast MultiPV=1 across uncached unique positions in 4-ply backward micro-batches
+    evaluated_keys: set[str] = set()
+    if uncached_keys:
         if cancel_event is not None and cancel_event.is_set():
             raise ReviewCancelledError("Review cancelled.")
-        fen = moves_meta[pos_idx]["fen_before"] if pos_idx < total else moves_meta[total - 1]["fen_after"]
-        positions[pos_idx] = engine.analyze_position(fen, depth=depth, multipv=2)
-        if on_progress:
-            on_progress(step, len(needed_indices), None)
+        pass1_items: list[tuple[str, str, int, int, int | None]] = []
+        for fk in uncached_keys:
+            rep_fen = fens[key_to_indices[fk][0]]
+            if fk in book_only_keys:
+                pass1_items.append((fk, rep_fen, min(target_depth, 12), 1, BOOK_SANITY_NODES))
+            else:
+                pass1_items.append((fk, rep_fen, target_depth, 1, target_nodes))
+
+        pass1_res = _run_jobs(
+            engine,
+            _chunk_items(pass1_items, MICRO_BATCH_SIZE),
+            on_item=lambda _k, _l: _emit_step(),
+            cancel_event=cancel_event,
+        )
+        if cancel_event is not None and cancel_event.is_set():
+            raise ReviewCancelledError("Review cancelled.")
+        for fk, lines in pass1_res.items():
+            lines_by_key[fk] = lines
+            evaluated_keys.add(fk)
+
+    positions: dict[int, list[EngineLine]] = {}
+    for idx in range(total + 1):
+        if idx in terminal_lines:
+            positions[idx] = terminal_lines[idx]
+        elif idx not in forced_moves:
+            positions[idx] = lines_by_key.get(fen_keys[idx], [])
+
+    # propagate forced single-legal-move evals backward from the child position
+    for idx in range(total - 1, -1, -1):
+        if idx not in forced_moves:
+            continue
+        forced_uci, forced_san = forced_moves[idx]
+        child = positions.get(idx + 1) or []
+        if child:
+            ctop = child[0]
+            positions[idx] = [
+                EngineLine(
+                    multipv=1,
+                    cp=ctop.cp,
+                    mate=ctop.mate,
+                    depth=ctop.depth,
+                    seldepth=ctop.seldepth,
+                    nodes=ctop.nodes,
+                    nps=ctop.nps,
+                    pv=[forced_uci] + list(ctop.pv[:9]),
+                    san_pv=[forced_san] + list(ctop.san_pv[:9]),
+                )
+            ]
+        else:
+            positions[idx] = []
+
+    # pass 2: selective MultiPV=2 only where second-best gap matters (drills, brilliant, great)
+    pass2_keys: list[str] = []
+    seen_pass2: set[str] = set()
+    prev_win_loss = 0.0
+
+    for idx, meta in enumerate(moves_meta):
+        fk = fen_keys[idx]
+        if idx in forced_moves or idx in terminal_lines or legal_counts.get(fk, 0) < 2:
+            prev_win_loss = 0.0
+            continue
+        cur_lines = positions.get(idx) or []
+        if len(cur_lines) >= 2:
+            # already have a second line from cache
+            next_lines = positions.get(idx + 1) or []
+            if cur_lines and next_lines:
+                is_w = meta["color"] == "white"
+                wb = mover_win_pct(eval_to_win_pct(cur_lines[0].cp, cur_lines[0].mate), is_w)
+                wa = mover_win_pct(eval_to_win_pct(next_lines[0].cp, next_lines[0].mate), is_w)
+                prev_win_loss = max(0.0, wb - wa)
+            continue
+        if fk in seen_pass2:
+            continue
+
+        top_before = cur_lines[0] if cur_lines else None
+        after_lines = positions.get(idx + 1) or []
+        top_after = after_lines[0] if after_lines else None
+        if not top_before or not top_after:
+            continue
+
+        is_white = meta["color"] == "white"
+        win_before = mover_win_pct(eval_to_win_pct(top_before.cp, top_before.mate), is_white)
+        win_after = mover_win_pct(eval_to_win_pct(top_after.cp, top_after.mate), is_white)
+        win_loss = max(0.0, win_before - win_after)
+        mate_before_m = _mover_mate(top_before.mate, is_white)
+        mate_after_m = _mover_mate(top_after.mate, is_white)
+        allows_mate = mate_after_m is not None and mate_after_m < 0 and (mate_before_m is None or mate_before_m >= 0)
+        is_book = meta["ply"] <= opening.book_ply
+        best_uci = top_before.pv[0] if top_before.pv else None
+        is_top = best_uci is not None and meta["uci"] == best_uci
+
+        need_mpv2 = False
+        if win_loss >= 8.0 or allows_mate:
+            need_mpv2 = True
+        elif (not is_book) and (is_top or win_loss <= 1.5):
+            board_before = chess.Board(meta["fen_before"])
+            played_move = chess.Move.from_uci(meta["uci"])
+            played_pv = [meta["uci"]] + list(top_after.pv)
+            if win_before < 85.0 and win_after >= 55.0 and is_piece_sacrifice(board_before, played_move, played_pv):
+                need_mpv2 = True
+            elif is_top and win_before < 90.0 and (
+                board_before.is_capture(played_move)
+                or board_before.gives_check(played_move)
+                or prev_win_loss >= 8.0
+            ):
+                need_mpv2 = True
+
+        prev_win_loss = win_loss
+        if not need_mpv2:
+            continue
+
+        cached_entry = cached_rows.get(fk)
+        if cached_entry is not None and _cache_satisfies(
+            cached_entry, depth=pass2_depth, multipv=2, node_limit=pass2_nodes
+        ):
+            merged = _merge_pass2_lines(lines_by_key.get(fk, []), _lines_from_cache(cached_entry))
+            lines_by_key[fk] = merged
+            for occ in key_to_indices[fk]:
+                positions[occ] = merged
+            seen_pass2.add(fk)
+            continue
+
+        seen_pass2.add(fk)
+        pass2_keys.append(fk)
+
+    if pass2_keys:
+        if cancel_event is not None and cancel_event.is_set():
+            raise ReviewCancelledError("Review cancelled.")
+        total_steps += len(pass2_keys)
+        pass2_items = [
+            (fk, fens[key_to_indices[fk][0]], pass2_depth, 2, pass2_nodes)
+            for fk in pass2_keys
+        ]
+        pass2_res = _run_jobs(
+            engine,
+            _chunk_items(pass2_items, PASS2_BATCH_SIZE),
+            on_item=lambda _k, _l: _emit_step(),
+            cancel_event=cancel_event,
+        )
+        if cancel_event is not None and cancel_event.is_set():
+            raise ReviewCancelledError("Review cancelled.")
+        for fk, p2_lines in pass2_res.items():
+            merged = _merge_pass2_lines(lines_by_key.get(fk, []), p2_lines)
+            lines_by_key[fk] = merged
+            evaluated_keys.add(fk)
+            for occ in key_to_indices[fk]:
+                positions[occ] = merged
 
     move_reviews: list[dict[str, Any]] = []
     for idx, meta in enumerate(moves_meta):
         is_book = meta["ply"] <= opening.book_ply
+        lb = positions.get(idx) or []
+        la = positions.get(idx + 1) or []
+        actual_depth = lb[0].depth if lb and lb[0].depth > 0 else target_depth
         rec = _build_move_record(
             move_meta=meta,
-            lines_before=positions[idx],
-            lines_after=positions[idx + 1],
+            lines_before=lb,
+            lines_after=la,
             is_book=is_book,
             opening_name=opening.name,
             explainer=explainer,
-            analyzed_depth=depth,
+            analyzed_depth=actual_depth,
         )
         move_reviews.append(rec)
+
+    if eval_cache is not None and evaluated_keys:
+        cache_entries = []
+        eng_name = engine.engine_name or "Stockfish"
+        for fk in evaluated_keys:
+            lines = lines_by_key.get(fk) or []
+            if not lines:
+                continue
+            top = lines[0]
+            if top.depth <= 0 and not top.pv:
+                continue
+            cache_entries.append(
+                {
+                    "fen_key": fk,
+                    "engine_name": eng_name,
+                    "depth": int(top.depth),
+                    "nodes": int(max(l.nodes for l in lines)),
+                    "multipv": len(lines),
+                    "lines": [l.to_dict() for l in lines],
+                }
+            )
+        eval_cache.save_position_evals_batch(cache_entries)
 
     if llm_narrator is not None:
         key_targets = sorted(
@@ -332,9 +709,24 @@ def review_game(
         white_elo=game.get("white_elo"),
         black_elo=game.get("black_elo"),
     )
+
+    depths = [int(m["analyzed_depth"]) for m in move_reviews if int(m.get("analyzed_depth") or 0) > 0]
+    avg_depth = sum(depths) / len(depths) if depths else float(target_depth)
+    summary["timing"] = {
+        "elapsed_ms": int(round((time.perf_counter() - t0) * 1000)),
+        "mode": profile["mode"],
+        "target_depth": target_depth,
+        "node_limit": target_nodes,
+        "avg_depth": round(avg_depth, 1),
+        "cache_hits": cache_hits,
+        "forced_skips": len(forced_moves),
+        "pass2_positions": len(pass2_keys),
+        "workers": int(getattr(engine, "review_workers", 1)),
+    }
+
     review_meta = {
         "engine_name": engine.engine_name or "Stockfish",
-        "depth": depth,
+        "depth": target_depth,
         "multipv": 2,
         "book_ply": opening.book_ply,
         "eco": opening.eco or game.get("eco") or "",
@@ -359,7 +751,7 @@ def deep_review_key_moments(
     max_positions: int = 10,
     on_progress: Callable[[int, int, dict[str, Any] | None], None] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], float, float, float, float, dict[str, Any]]:
-    """Re-analyze highest-impact turning points at deeper depth and MultiPV."""
+    """Re-analyze highest-impact turning points at deeper depth and MultiPV across the worker pool."""
     candidates = [
         m for m in move_reviews
         if m["classification"] in KEY_GRADES and m["classification"] != "book"
@@ -381,17 +773,30 @@ def deep_review_key_moments(
     by_ply = {m["ply"]: dict(m) for m in move_reviews}
     opening_name = review.get("opening_name") or ""
 
+    # deduplicate unique FENs across selected key moments and analyze in parallel
+    unique_fens: list[str] = []
+    seen_fens: set[str] = set()
+    for move in selected:
+        for fen in (move["fen_before"], move["fen_after"]):
+            if fen not in seen_fens:
+                seen_fens.add(fen)
+                unique_fens.append(fen)
+
+    jobs = [(fen, fen, depth, multipv, None) for fen in unique_fens]
+    evals_by_fen = _run_jobs(engine, _chunk_items(jobs, PASS2_BATCH_SIZE))
+
+    eng_name = engine.engine_name or "Stockfish"
     for idx, move in enumerate(selected, start=1):
-        lines_before = engine.analyze_position(move["fen_before"], depth=depth, multipv=multipv)
-        lines_after = engine.analyze_position(move["fen_after"], depth=depth, multipv=multipv)
+        lines_before = evals_by_fen.get(move["fen_before"], [])
+        lines_after = evals_by_fen.get(move["fen_after"], [])
         cached_evals[move["fen_before"]] = {
-            "engine_name": engine.engine_name or "Stockfish",
+            "engine_name": eng_name,
             "depth": depth,
             "multipv": multipv,
             "lines": [l.to_dict() for l in lines_before],
         }
         cached_evals[move["fen_after"]] = {
-            "engine_name": engine.engine_name or "Stockfish",
+            "engine_name": eng_name,
             "depth": depth,
             "multipv": multipv,
             "lines": [l.to_dict() for l in lines_after],
@@ -423,6 +828,9 @@ def deep_review_key_moments(
         all_moves,
         book_ply=int(review.get("book_ply") or 0),
     )
+    prev_timing = (review.get("summary") or {}).get("timing")
+    if prev_timing:
+        summary["timing"] = prev_timing
     return updated_moves, cached_evals, white_acc, black_acc, white_acpl, black_acpl, summary
 
 

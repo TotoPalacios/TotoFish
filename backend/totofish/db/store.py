@@ -104,6 +104,16 @@ CREATE TABLE IF NOT EXISTS deep_evals (
     PRIMARY KEY(fen_key, depth, multipv)
 );
 
+CREATE TABLE IF NOT EXISTS position_evals (
+    fen_key TEXT PRIMARY KEY,
+    engine_name TEXT NOT NULL,
+    depth INTEGER NOT NULL,
+    nodes INTEGER NOT NULL DEFAULT 0,
+    multipv INTEGER NOT NULL DEFAULT 1,
+    lines_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS drills (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
@@ -224,6 +234,20 @@ def _utc_now() -> str:
 
 def normalize_fen_key(fen: str) -> str:
     return " ".join(fen.split()[:4])
+
+
+def _should_replace_eval(old: dict[str, Any], new: dict[str, Any]) -> bool:
+    old_d = int(old.get("depth") or 0)
+    old_n = int(old.get("nodes") or 0)
+    old_m = int(old.get("multipv") or 1)
+    new_d = int(new.get("depth") or 0)
+    new_n = int(new.get("nodes") or 0)
+    new_m = int(new.get("multipv") or 1)
+    if new_m >= old_m and (new_d > old_d or (new_d == old_d and new_n > old_n)):
+        return True
+    if new_m > old_m and new_d >= old_d - 2:
+        return True
+    return new_d >= old_d + 3
 
 
 def _row_to_game(row: sqlite3.Row) -> dict[str, Any]:
@@ -876,6 +900,90 @@ class Store:
             "lines": lines[:multipv],
             "updated_at": row["updated_at"],
         }
+
+    def get_position_evals_batch(self, fen_keys: list[str]) -> dict[str, dict[str, Any]]:
+        unique = list({k for k in fen_keys if k})
+        if not unique:
+            return {}
+        out: dict[str, dict[str, Any]] = {}
+        with self._lock:
+            for i in range(0, len(unique), 400):
+                chunk = unique[i : i + 400]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = self._conn.execute(
+                    f"SELECT fen_key, engine_name, depth, nodes, multipv, lines_json, updated_at FROM position_evals WHERE fen_key IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+                for row in rows:
+                    out[row["fen_key"]] = {
+                        "fen_key": row["fen_key"],
+                        "engine_name": row["engine_name"],
+                        "depth": int(row["depth"]),
+                        "nodes": int(row["nodes"] or 0),
+                        "multipv": int(row["multipv"] or 1),
+                        "lines": json.loads(row["lines_json"] or "[]"),
+                        "updated_at": row["updated_at"],
+                    }
+        return out
+
+    def save_position_evals_batch(self, entries: list[dict[str, Any]]) -> None:
+        if not entries:
+            return
+        dedup: dict[str, dict[str, Any]] = {}
+        for item in entries:
+            fk = item.get("fen_key")
+            if not fk or not item.get("lines"):
+                continue
+            prev = dedup.get(fk)
+            if prev is None or _should_replace_eval(prev, item):
+                dedup[fk] = item
+        if not dedup:
+            return
+
+        now = _utc_now()
+        keys = list(dedup.keys())
+        with self._lock:
+            existing: dict[str, dict[str, Any]] = {}
+            for i in range(0, len(keys), 400):
+                chunk = keys[i : i + 400]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = self._conn.execute(
+                    f"SELECT fen_key, depth, nodes, multipv FROM position_evals WHERE fen_key IN ({placeholders})",
+                    chunk,
+                ).fetchall()
+                for row in rows:
+                    existing[row["fen_key"]] = {
+                        "depth": int(row["depth"]),
+                        "nodes": int(row["nodes"] or 0),
+                        "multipv": int(row["multipv"] or 1),
+                    }
+
+            to_write: list[tuple[Any, ...]] = []
+            for fk, entry in dedup.items():
+                old = existing.get(fk)
+                if old is not None and not _should_replace_eval(old, entry):
+                    continue
+                to_write.append(
+                    (
+                        fk,
+                        entry.get("engine_name") or "Stockfish",
+                        int(entry.get("depth") or 0),
+                        int(entry.get("nodes") or 0),
+                        int(entry.get("multipv") or len(entry["lines"]) or 1),
+                        json.dumps(entry["lines"]),
+                        now,
+                    )
+                )
+            if to_write:
+                self._conn.executemany(
+                    """
+                    INSERT OR REPLACE INTO position_evals (
+                        fen_key, engine_name, depth, nodes, multipv, lines_json, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    to_write,
+                )
+                self._conn.commit()
 
     # drills & woodpecker cycles
     def upsert_drill(self, drill: dict[str, Any]) -> tuple[dict[str, Any], bool]:

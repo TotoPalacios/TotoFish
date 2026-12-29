@@ -7,6 +7,7 @@ import type {
   EngineLine,
   GameReview,
   MoveReview,
+  ReviewMode,
   ReviewProgress,
   TablebaseResponse,
 } from '../types'
@@ -22,6 +23,13 @@ import { EvalChart } from './EvalChart'
 
 export type AnalysisTab = 'review' | 'summary' | 'explorer' | 'deep'
 
+const SPEED_MODES: Array<{ id: ReviewMode; label: string; hint: string }> = [
+  { id: 'ultra', label: 'Ultra', hint: 'd16, 25k nodes (~1s)' },
+  { id: 'fast', label: 'Fast', hint: 'd18, 50k nodes (recommended)' },
+  { id: 'strong', label: 'Strong', hint: 'd22, 180k nodes' },
+  { id: 'exact', label: 'Exact', hint: 'Uncapped exact depth' },
+]
+
 interface ReviewPanelProps {
   activeTab: AnalysisTab
   onTabChange: (tab: AnalysisTab) => void
@@ -32,6 +40,8 @@ interface ReviewPanelProps {
   currentPly: number
   activeFen: string
   engineAvailable: boolean
+  reviewMode: ReviewMode
+  onReviewModeChange: (mode: ReviewMode) => void
   reviewDepth: number
   onReviewDepthChange: (depth: number) => void
   isReviewing: boolean
@@ -82,6 +92,8 @@ export function ReviewPanel({
   currentPly,
   activeFen,
   engineAvailable,
+  reviewMode,
+  onReviewModeChange,
   reviewDepth,
   onReviewDepthChange,
   isReviewing,
@@ -194,18 +206,34 @@ export function ReviewPanel({
             Run a local review to grade every move, compute accuracy, and flag tactical turning points.
           </p>
           <div className="depth-row">
-            {[16, 18, 20, 22].map((d) => (
+            {SPEED_MODES.map((m) => (
               <button
-                key={d}
+                key={m.id}
                 type="button"
-                className={`depth-chip ${reviewDepth === d ? 'active' : ''}`}
-                onClick={() => onReviewDepthChange(d)}
+                className={`depth-chip ${reviewMode === m.id ? 'active' : ''}`}
+                onClick={() => onReviewModeChange(m.id)}
                 disabled={isReviewing}
+                title={m.hint}
               >
-                d{d}
+                {m.id === 'exact' ? `Exact d${reviewDepth}` : m.label}
               </button>
             ))}
           </div>
+          {reviewMode === 'exact' && (
+            <div className="depth-row">
+              {[16, 18, 20, 22].map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  className={`depth-chip ${reviewDepth === d ? 'active' : ''}`}
+                  onClick={() => onReviewDepthChange(d)}
+                  disabled={isReviewing}
+                >
+                  d{d}
+                </button>
+              ))}
+            </div>
+          )}
           {isReviewing && reviewProgress && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               <div className="progress-track">
@@ -229,7 +257,9 @@ export function ReviewPanel({
             {isReviewing
               ? 'Reviewing...'
               : engineAvailable
-                ? `Run Review (Depth ${reviewDepth})`
+                ? reviewMode === 'exact'
+                  ? `Run Review (Exact d${reviewDepth})`
+                  : `Run Review (${SPEED_MODES.find((m) => m.id === reviewMode)?.label ?? reviewMode})`
                 : 'Install Stockfish in Settings'}
           </button>
         </div>
@@ -431,6 +461,16 @@ export function ReviewPanel({
               {review.eco || '-'} | book ply {review.book_ply}
             </span>
           </div>
+          {review.summary.timing && (
+            <div className="telemetry-strip" style={{ gap: 8, marginTop: 4 }}>
+              <span className="mono">
+                {(review.summary.timing.elapsed_ms / 1000).toFixed(2)}s | {review.summary.timing.mode} | avg d{review.summary.timing.avg_depth.toFixed(1)}
+              </span>
+              <span className="mono" style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
+                {review.summary.timing.workers}w | {review.summary.timing.cache_hits} cached
+              </span>
+            </div>
+          )}
         </div>
 
         <div className="summary-section">
@@ -461,6 +501,20 @@ export function ReviewPanel({
               ? 'Key turning points have been re-checked with deeper MultiPV search.'
               : 'Re-analyze up to 10 key blunders, missed wins, and critical moves at higher depth.'}
           </p>
+          <div className="depth-row">
+            {SPEED_MODES.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                className={`depth-chip ${reviewMode === m.id ? 'active' : ''}`}
+                onClick={() => onReviewModeChange(m.id)}
+                disabled={isReviewing || isDeepReviewing}
+                title={m.hint}
+              >
+                {m.id === 'exact' ? `Exact d${reviewDepth}` : m.label}
+              </button>
+            ))}
+          </div>
           {isDeepReviewing && deepReviewProgress && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               <div className="progress-track">
@@ -497,7 +551,7 @@ export function ReviewPanel({
               disabled={isReviewing || isDeepReviewing || !engineAvailable}
               onClick={onRunReview}
             >
-              Re-review
+              {isReviewing ? 'Reviewing...' : 'Re-review'}
             </button>
           </div>
         </div>

@@ -35,7 +35,7 @@ def test_api_end_to_end_review_and_deep_dive(tmp_path: Path) -> None:
         db_path=tmp_path / "test.db",
         bin_dir=AppPaths.default().bin_dir,
     )
-    app = create_app(paths=paths, frontend_dist=tmp_path / "no-dist")
+    app = create_app(paths=paths, frontend_dist=tmp_path / "no-dist", prewarm=False)
 
     with TestClient(app) as client:
         health = client.get("/api/health")

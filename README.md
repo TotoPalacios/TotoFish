@@ -112,6 +112,7 @@ TotoFish/
 │   ├── test_openings.py
 │   ├── test_pgn_importers.py
 │   ├── test_repertoire.py
+│   ├── test_review_speed.py
 │   ├── test_scoring.py
 │   ├── test_store.py
 │   └── test_windows_compat.py
@@ -136,11 +137,12 @@ TotoFish/
 - Parses `%clk` annotations and computes elapsed time spent per move, storing games in SQLite with `pgn_hash` deduplication and source/search filtering.
 - Supports launching directly from a pasted FEN into Deep Dive or sparring without saving a game.
 
-### 2. Reversed Game Review, Scoring & PGN Export
+### 2. Fast Parallel Game Review, Scoring & PGN Export
 
 `analysis/reviewer.py`, `analysis/scoring.py`, `analysis/openings.py`, `analysis/explainer.py`, and `analysis/llm_explainer.py` power full-game review.
 
-- Evaluates positions backward from the final move to ply 0 so Stockfish reuses transposition-table entries along the game.
+- Uses a pre-warmed multi-worker native Stockfish pool (`Threads=1, Hash=64 MB` per worker), 4-ply backward micro-batches for transposition-table reuse, forced single-move skipping, two-pass selective `MultiPV=2` (only on blunders, sacrifices, and tactical/forcing candidates), and a persistent SQLite `position_evals` cache.
+- Offers 4 review speed presets: `Ultra` (`d16`, 25k nodes), `Fast` (`d18`, 50k nodes, default), `Strong` (`d22`, 180k nodes), and `Exact` (uncapped depth).
 - Computes Lichess win-probability accuracy (volatility-weighted mean blended with a floor-guarded harmonic mean), ACPL (centipawn loss clamped to `1000`), phase accuracy (opening/middlegame/endgame), and an estimated performance Elo heuristic.
 - Detects openings with transpositions using bundled CC0 ECO TSV files (`a.tsv` through `e.tsv`), rejecting book labels whenever a move allows mate or loses more than `10%` win probability.
 - Produces deterministic rule-based tactical explanations grounded in Stockfish PVs, with an optional off-by-default Coach LLM narrator (Ollama or OpenAI-compatible API).
@@ -343,7 +345,7 @@ On Windows, you can also use the launcher script:
 Reviews unreviewed games already imported into SQLite and extracts verified blunder drills:
 
 ```bash
-totofish batch-review [--limit 50] [--depth 18] [--player USERNAME]
+totofish batch-review [--limit 50] [--mode ultra|fast|strong|exact] [--depth 18] [--player USERNAME]
 ```
 
 ## Local Storage & Outputs
@@ -356,6 +358,7 @@ All persistent data lives inside `<data_dir>/totofish.db` unless you export PGNs
 | `reviews` | Per-game review summaries (engine name, depth, accuracy, ACPL, opening, `summary_json`, deep-review flag) |
 | `move_reviews` | Move-by-move evaluations, win% before/after, clock and think times, PVs, grades, explanations, and tactical tags |
 | `deep_evals` | Cached Deep Dive `MultiPV` results keyed by `(fen_key, depth, multipv)` |
+| `position_evals` | Persistent review cache keyed by `fen_key` so repeated openings and re-reviews skip Stockfish |
 | `repertoires` | User opening repertoires (name, color, starting `root_fen`) |
 | `repertoire_nodes` | EPD-keyed repertoire moves with comments and SM-2 scheduling state |
 | `drills` | `MultiPV 2`-verified blunder puzzles with SM-2 interval, ease factor, reps, lapses, and due date |

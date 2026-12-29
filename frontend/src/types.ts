@@ -27,9 +27,13 @@ export interface HealthResponse {
   engine: EngineStatus
 }
 
+export type ReviewMode = 'ultra' | 'fast' | 'strong' | 'exact'
+
 export interface AppSettings {
   stockfish_path: string | null
   threads: number
+  review_workers: number
+  review_mode: ReviewMode
   hash_mb: number
   review_depth: number
   deep_depth: number
@@ -122,6 +126,18 @@ export interface KeyMoment {
   headline: string
 }
 
+export interface ReviewTiming {
+  elapsed_ms: number
+  mode: string
+  target_depth: number
+  node_limit: number | null
+  avg_depth: number
+  cache_hits: number
+  forced_skips: number
+  pass2_positions: number
+  workers: number
+}
+
 export interface ReviewSummary {
   white: Partial<Record<Classification, number>>
   black: Partial<Record<Classification, number>>
@@ -134,6 +150,7 @@ export interface ReviewSummary {
     white: number
     black: number
   }
+  timing?: ReviewTiming
 }
 
 export interface GameReview {
@@ -210,6 +227,7 @@ export interface BatchReviewStatus {
   errors: Array<{ game_id: number; error: string }>
   cancelled: boolean
   depth: number
+  mode?: string
 }
 
 export interface OpeningBleedRow {

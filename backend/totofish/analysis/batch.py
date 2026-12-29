@@ -38,6 +38,7 @@ class BatchReviewManager:
             "errors": [],
             "cancelled": False,
             "depth": 18,
+            "mode": "fast",
         }
 
     def status(self) -> dict[str, Any]:
@@ -55,6 +56,7 @@ class BatchReviewManager:
         self,
         *,
         depth: int = 18,
+        mode: str | None = "fast",
         limit: int = 50,
         source: str | None = None,
         player: str | None = None,
@@ -76,6 +78,7 @@ class BatchReviewManager:
                     "errors": [],
                     "cancelled": False,
                     "depth": depth,
+                    "mode": mode or "exact",
                 }
                 return {**self._state}
 
@@ -91,10 +94,11 @@ class BatchReviewManager:
                 "errors": [],
                 "cancelled": False,
                 "depth": depth,
+                "mode": mode or "exact",
             }
             worker = threading.Thread(
                 target=self._run_batch,
-                args=(games, depth, player, auto_drills),
+                args=(games, depth, mode, player, auto_drills),
                 daemon=True,
             )
             self._thread = worker
@@ -105,6 +109,7 @@ class BatchReviewManager:
         self,
         games: list[dict[str, Any]],
         depth: int,
+        mode: str | None,
         player: str | None,
         auto_drills: bool,
     ) -> None:
@@ -128,9 +133,11 @@ class BatchReviewManager:
                         self._engine,
                         self._openings,
                         self._explainer,
-                        depth=depth,
+                        depth=depth if mode in (None, "exact") else None,
                         on_progress=on_prog,
                         cancel_event=self._cancel_event,
+                        mode=mode,
+                        eval_cache=self._store,
                     )
                     self._store.save_review(game["id"], review_meta, move_reviews)
                     created = 0

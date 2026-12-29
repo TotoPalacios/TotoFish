@@ -241,3 +241,70 @@ def test_store_migrates_v01_drills_schema_and_runs_woodpecker(tmp_path: Path) ->
     assert next_cycle is not None
     assert next_cycle["cycle_number"] == 2
 
+
+def test_store_position_evals_batch_and_no_downgrade(tmp_path: Path) -> None:
+    store = Store(tmp_path / "test.db")
+    fk1 = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -"
+    fk2 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq -"
+
+    store.save_position_evals_batch([
+        {
+            "fen_key": fk1,
+            "engine_name": "Stockfish 19",
+            "depth": 18,
+            "nodes": 50000,
+            "multipv": 2,
+            "lines": [
+                {"multipv": 1, "cp": 25, "mate": None, "depth": 18, "seldepth": 22, "nodes": 50000, "nps": 1000000, "pv": ["e2e4"], "san_pv": ["e4"]},
+                {"multipv": 2, "cp": 20, "mate": None, "depth": 18, "seldepth": 20, "nodes": 50000, "nps": 1000000, "pv": ["d2d4"], "san_pv": ["d4"]},
+            ],
+        },
+        {
+            "fen_key": fk2,
+            "engine_name": "Stockfish 19",
+            "depth": 14,
+            "nodes": 20000,
+            "multipv": 1,
+            "lines": [
+                {"multipv": 1, "cp": 30, "mate": None, "depth": 14, "seldepth": 18, "nodes": 20000, "nps": 900000, "pv": ["e7e5"], "san_pv": ["e5"]},
+            ],
+        },
+    ])
+
+    fetched = store.get_position_evals_batch([fk1, fk2, "missing"])
+    assert set(fetched.keys()) == {fk1, fk2}
+    assert fetched[fk1]["multipv"] == 2
+    assert fetched[fk1]["depth"] == 18
+
+    # shallower single-PV entry must not overwrite deeper MultiPV=2 entry
+    store.save_position_evals_batch([
+        {
+            "fen_key": fk1,
+            "engine_name": "Stockfish 19",
+            "depth": 12,
+            "nodes": 10000,
+            "multipv": 1,
+            "lines": [
+                {"multipv": 1, "cp": 10, "mate": None, "depth": 12, "seldepth": 14, "nodes": 10000, "nps": 900000, "pv": ["c2c4"], "san_pv": ["c4"]},
+            ],
+        },
+        # higher MultiPV near the same depth upgrades fk2
+        {
+            "fen_key": fk2,
+            "engine_name": "Stockfish 19",
+            "depth": 13,
+            "nodes": 25000,
+            "multipv": 2,
+            "lines": [
+                {"multipv": 1, "cp": 32, "mate": None, "depth": 13, "seldepth": 18, "nodes": 25000, "nps": 900000, "pv": ["c7c5"], "san_pv": ["c5"]},
+                {"multipv": 2, "cp": 28, "mate": None, "depth": 13, "seldepth": 17, "nodes": 25000, "nps": 900000, "pv": ["e7e5"], "san_pv": ["e5"]},
+            ],
+        },
+    ])
+    after = store.get_position_evals_batch([fk1, fk2])
+    assert after[fk1]["depth"] == 18
+    assert after[fk1]["multipv"] == 2
+    assert after[fk2]["multipv"] == 2
+    assert after[fk2]["depth"] == 13
+
+
