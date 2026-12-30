@@ -23,3 +23,6 @@ Release checklist:
 - Always commit and push changes to `main` when done unless the user explicitly tells you not to commit or push.
 - Use lowercase commit messages.
 
+## Codebase Knowledge Graph
+- Read `graphify-out/GRAPH_REPORT.md` first (or run `graphify query`, `graphify path`, `graphify explain` against `graphify-out/graph.json`) before broad `rg` scans or reading large files.
+- To refresh the graph locally with zero LLM cost after code changes, run `graphify update .` (or `graphify extract . --code-only --cargo && graphify cluster-only .`).

@@ -17,3 +17,6 @@ frontend/dist/
 .DS_Store
 Thumbs.db
 desktop/target/
+graphify-out/cache/
+graphify-out/.graphify_*
+graphify-out/manifest.json
