@@ -161,6 +161,7 @@ pub struct TotoFishApp {
     analyze_board: BoardInteraction,
     autoplay: bool,
     autoplay_next_at: Option<Instant>,
+    autoplay_speed_idx: u8, // 0 = 0.5x, 1 = 1x, 2 = 2x
 
     review_mode: ReviewMode,
     review_depth: u32,
@@ -252,6 +253,7 @@ impl TotoFishApp {
             analyze_board: BoardInteraction::default(),
             autoplay: false,
             autoplay_next_at: None,
+            autoplay_speed_idx: 1,
             is_reviewing: false,
             review_progress: None,
             review_error: None,
@@ -339,7 +341,46 @@ impl TotoFishApp {
         }
     }
 
+    fn main_account_players(
+        &self,
+        all_players: &[crate::models::PlayerOption],
+    ) -> Vec<crate::models::PlayerOption> {
+        let mut configured: Vec<String> = Vec::new();
+        for raw in [
+            self.settings.default_chesscom_user.trim(),
+            self.settings.default_lichess_user.trim(),
+        ] {
+            if !raw.is_empty()
+                && !configured.iter().any(|u| u.eq_ignore_ascii_case(raw))
+            {
+                configured.push(raw.to_string());
+            }
+        }
+        let matched: Vec<crate::models::PlayerOption> = all_players
+            .iter()
+            .filter(|p| configured.iter().any(|u| u.eq_ignore_ascii_case(&p.name)))
+            .cloned()
+            .collect();
+        if !matched.is_empty() {
+            matched
+        } else {
+            all_players.first().cloned().into_iter().collect()
+        }
+    }
+
     fn refresh_diagnostics(&mut self) {
+        let all_players = self.store.list_players(50).unwrap_or_default();
+        let players = self.main_account_players(&all_players);
+        if self.diagnostics_state.player_filter.is_empty()
+            || !players
+                .iter()
+                .any(|p| p.name.eq_ignore_ascii_case(&self.diagnostics_state.player_filter))
+        {
+            self.diagnostics_state.player_filter = players
+                .first()
+                .map(|p| p.name.clone())
+                .unwrap_or_default();
+        }
         let player = if self.diagnostics_state.player_filter.is_empty() {
             None
         } else {
@@ -361,7 +402,6 @@ impl TotoFishApp {
             .get_reviewed_games_and_moves(player, color, tc)
             .map(|(_, b)| b)
             .unwrap_or_default();
-        let players = self.store.list_players(30).unwrap_or_default();
         let activity = self.store.get_activity_summary().unwrap_or_default();
         self.diagnostics_state.data = Some(compute_diagnostics(
             total, &bundles, player, color, tc, players, activity,
@@ -1081,6 +1121,22 @@ impl TotoFishApp {
         }
     }
 
+    fn autoplay_speed_label(&self) -> &'static str {
+        match self.autoplay_speed_idx {
+            0 => "0.5x",
+            2 => "2x",
+            _ => "1x",
+        }
+    }
+
+    fn autoplay_interval_ms(&self) -> u64 {
+        match self.autoplay_speed_idx {
+            0 => 1500,
+            2 => 400,
+            _ => 800,
+        }
+    }
+
     fn stop_autoplay(&mut self) {
         self.autoplay = false;
         self.autoplay_next_at = None;
@@ -1100,8 +1156,9 @@ impl TotoFishApp {
             self.step_ply(0, false);
         }
         self.autoplay = true;
-        self.autoplay_next_at = Some(Instant::now() + Duration::from_millis(650));
-        ctx.request_repaint_after(Duration::from_millis(650));
+        let first_wait = Duration::from_millis(self.autoplay_interval_ms().min(650));
+        self.autoplay_next_at = Some(Instant::now() + first_wait);
+        ctx.request_repaint_after(first_wait);
     }
 
     fn tick_autoplay(&mut self, ctx: &egui::Context) {
@@ -1124,7 +1181,7 @@ impl TotoFishApp {
             if self.current_ply >= total {
                 self.stop_autoplay();
             } else {
-                let interval = Duration::from_millis(800);
+                let interval = Duration::from_millis(self.autoplay_interval_ms());
                 self.autoplay_next_at = Some(now + interval);
                 ctx.request_repaint_after(interval);
             }
@@ -1583,11 +1640,15 @@ impl TotoFishApp {
                     can_next,
                     show_autoplay: true,
                     is_playing: self.autoplay,
+                    autoplay_speed_label: Some(self.autoplay_speed_label()),
                     max_board_size: 1200.0,
                 };
                 let b_act = render_board_stage(ui, &self.pieces, &props, &mut self.analyze_board);
                 if b_act.toggle_play {
                     self.toggle_autoplay(ctx);
+                }
+                if b_act.cycle_speed {
+                    self.autoplay_speed_idx = (self.autoplay_speed_idx + 1) % 3;
                 }
                 if b_act.first {
                     self.stop_autoplay();
@@ -1696,6 +1757,13 @@ impl TotoFishApp {
                 self.active_view = AppView::Drills;
             }
             ImportAction::SyncChessCom { username, limit } => {
+                let trimmed = username.trim().to_string();
+                if !trimmed.is_empty()
+                    && !trimmed.eq_ignore_ascii_case(&self.settings.default_chesscom_user)
+                {
+                    self.settings.default_chesscom_user = trimmed;
+                    let _ = self.store.update_settings(&self.settings.to_settings_map());
+                }
                 self.import_modal.busy = true;
                 self.import_modal.error = None;
                 let store = Arc::clone(&self.store);
@@ -1725,6 +1793,13 @@ impl TotoFishApp {
                 });
             }
             ImportAction::SyncLichess { username, limit } => {
+                let trimmed = username.trim().to_string();
+                if !trimmed.is_empty()
+                    && !trimmed.eq_ignore_ascii_case(&self.settings.default_lichess_user)
+                {
+                    self.settings.default_lichess_user = trimmed;
+                    let _ = self.store.update_settings(&self.settings.to_settings_map());
+                }
                 self.import_modal.busy = true;
                 self.import_modal.error = None;
                 let store = Arc::clone(&self.store);
@@ -1795,6 +1870,7 @@ impl TotoFishApp {
                 self.deep_multipv = new_settings.deep_multipv;
                 self.settings = new_settings.clone();
                 self.engine.reconfigure(new_settings);
+                self.refresh_diagnostics();
                 self.refresh_engine_status_async(ctx);
                 self.settings_modal.status = Some("Settings saved.".to_string());
                 self.settings_modal.error = None;
@@ -1975,17 +2051,15 @@ impl eframe::App for TotoFishApp {
                     }
                 }
                 AppView::Repertoire => {
-                    egui::Frame::new().inner_margin(egui::Margin::same(12)).show(ui, |ui| {
-                        render_repertoire_view(
-                            ui,
-                            &ctx,
-                            &self.store,
-                            &self.pieces,
-                            &self.audio,
-                            self.settings.board_theme,
-                            &mut self.repertoire_state,
-                        );
-                    });
+                    render_repertoire_view(
+                        ui,
+                        &ctx,
+                        &self.store,
+                        &self.pieces,
+                        &self.audio,
+                        self.settings.board_theme,
+                        &mut self.repertoire_state,
+                    );
                 }
                 AppView::Diagnostics => {
                     egui::Frame::new().inner_margin(egui::Margin::same(12)).show(ui, |ui| {
@@ -2032,54 +2106,52 @@ impl eframe::App for TotoFishApp {
                         .as_ref()
                         .map(|d| d.blown_wins.clone())
                         .unwrap_or_default();
-                    egui::Frame::new().inner_margin(egui::Margin::same(12)).show(ui, |ui| {
-                        let act = render_drills_view(
-                            ui,
-                            &self.store,
-                            &self.pieces,
-                            &self.audio,
-                            &self.settings,
-                            self.engine_status.available,
-                            &blown,
-                            &mut self.drills_state,
-                        );
-                        if let Some((gid, ply)) = act.inspect_move {
-                            self.open_game(gid, ply);
-                        }
-                        if let Some(fen) = act.open_deep_fen {
-                            self.standalone_fen = Some(fen.clone());
-                            self.selected_game = None;
-                            self.active_review = None;
-                            self.base_moves.clear();
-                            self.variation = None;
-                            self.review_panel.active_tab = AnalysisTab::Deep;
-                            self.active_view = AppView::Analyze;
-                            self.start_deep_dive(&ctx, &fen);
-                        }
-                        if let Some((fen, elo, full, use_custom)) = act.request_sparring_move {
-                            let engine = self.engine.clone();
-                            let custom_cmd = if use_custom {
-                                self.settings.sparring_engine_cmd.clone()
-                            } else {
-                                None
-                            };
-                            let tx = self.tx.clone();
-                            let ctx_c = ctx.clone();
-                            std::thread::spawn(move || {
-                                let res = engine
-                                    .play_sparring_move(
-                                        &fen,
-                                        elo,
-                                        full,
-                                        350,
-                                        custom_cmd.as_deref(),
-                                    )
-                                    .map_err(|e| e.to_string());
-                                let _ = tx.send(AppEvent::SparringReply(res));
-                                ctx_c.request_repaint();
-                            });
-                        }
-                    });
+                    let act = render_drills_view(
+                        ui,
+                        &self.store,
+                        &self.pieces,
+                        &self.audio,
+                        &self.settings,
+                        self.engine_status.available,
+                        &blown,
+                        &mut self.drills_state,
+                    );
+                    if let Some((gid, ply)) = act.inspect_move {
+                        self.open_game(gid, ply);
+                    }
+                    if let Some(fen) = act.open_deep_fen {
+                        self.standalone_fen = Some(fen.clone());
+                        self.selected_game = None;
+                        self.active_review = None;
+                        self.base_moves.clear();
+                        self.variation = None;
+                        self.review_panel.active_tab = AnalysisTab::Deep;
+                        self.active_view = AppView::Analyze;
+                        self.start_deep_dive(&ctx, &fen);
+                    }
+                    if let Some((fen, elo, full, use_custom)) = act.request_sparring_move {
+                        let engine = self.engine.clone();
+                        let custom_cmd = if use_custom {
+                            self.settings.sparring_engine_cmd.clone()
+                        } else {
+                            None
+                        };
+                        let tx = self.tx.clone();
+                        let ctx_c = ctx.clone();
+                        std::thread::spawn(move || {
+                            let res = engine
+                                .play_sparring_move(
+                                    &fen,
+                                    elo,
+                                    full,
+                                    350,
+                                    custom_cmd.as_deref(),
+                                )
+                                .map_err(|e| e.to_string());
+                            let _ = tx.send(AppEvent::SparringReply(res));
+                            ctx_c.request_repaint();
+                        });
+                    }
                 }
             });
 

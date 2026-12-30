@@ -362,10 +362,37 @@ pub fn render_endgame_tab(
 
                     ui.checkbox(&mut st.full_strength, "Full-strength engine defense");
                     if !st.full_strength {
-                        ui.add(
-                            egui::Slider::new(&mut st.engine_elo, 1320..=3190)
-                                .text("Engine Elo"),
-                        );
+                        st.engine_elo = st.engine_elo.clamp(1320, 3190);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new("Elo Strength")
+                                    .color(TEXT_PRIMARY)
+                                    .strong()
+                                    .size(12.0),
+                            );
+                            let badge = if st.engine_elo <= 1320 {
+                                format!("Chud ({})", st.engine_elo)
+                            } else if st.engine_elo >= 3190 {
+                                format!("Chad ({})", st.engine_elo)
+                            } else {
+                                format!("{} Elo", st.engine_elo)
+                            };
+                            ui.label(
+                                egui::RichText::new(badge)
+                                    .monospace()
+                                    .color(INFO_BLUE)
+                                    .size(11.5),
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            if ui.small_button("Chud (1320)").clicked() {
+                                st.engine_elo = 1320;
+                            }
+                            ui.add(egui::Slider::new(&mut st.engine_elo, 1320..=3190));
+                            if ui.small_button("Chad (3190)").clicked() {
+                                st.engine_elo = 3190;
+                            }
+                        });
                     }
                     ui.checkbox(&mut st.show_eval_bar, "Show eval bar");
                     ui.add_space(6.0);
@@ -514,6 +541,7 @@ pub fn render_endgame_tab(
                 can_next: false,
                 show_autoplay: false,
                 is_playing: false,
+                autoplay_speed_label: None,
                 max_board_size: 1200.0,
             };
             let act = render_board_stage(ui, pieces, &props, &mut st.board);

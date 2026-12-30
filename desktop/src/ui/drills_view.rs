@@ -349,27 +349,36 @@ pub fn render_drills_view(
 
     let mut actions = DrillsActions::default();
 
-    ui.horizontal(|ui| {
-        if ui
-            .selectable_label(st.sub_tab == DrillsSubTab::Srs, "Blunder Drills (SRS)")
-            .clicked()
-        {
-            st.sub_tab = DrillsSubTab::Srs;
-        }
-        if ui
-            .selectable_label(st.sub_tab == DrillsSubTab::Woodpecker, "Woodpecker Cycles")
-            .clicked()
-        {
-            st.sub_tab = DrillsSubTab::Woodpecker;
-        }
-        if ui
-            .selectable_label(st.sub_tab == DrillsSubTab::Sparring, "Conversion Sparring")
-            .clicked()
-        {
-            st.sub_tab = DrillsSubTab::Sparring;
-        }
-    });
-    ui.separator();
+    egui::Panel::top("drills_subnav")
+        .exact_size(40.0)
+        .frame(
+            egui::Frame::new()
+                .fill(crate::ui::theme::BG_SURFACE)
+                .stroke(egui::Stroke::new(1.0, crate::ui::theme::BORDER_SUBTLE))
+                .inner_margin(egui::Margin::symmetric(12, 6)),
+        )
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if ui
+                    .selectable_label(st.sub_tab == DrillsSubTab::Srs, "Blunder Drills (SRS)")
+                    .clicked()
+                {
+                    st.sub_tab = DrillsSubTab::Srs;
+                }
+                if ui
+                    .selectable_label(st.sub_tab == DrillsSubTab::Woodpecker, "Woodpecker Cycles")
+                    .clicked()
+                {
+                    st.sub_tab = DrillsSubTab::Woodpecker;
+                }
+                if ui
+                    .selectable_label(st.sub_tab == DrillsSubTab::Sparring, "Conversion Sparring")
+                    .clicked()
+                {
+                    st.sub_tab = DrillsSubTab::Sparring;
+                }
+            });
+        });
 
     if st.sub_tab == DrillsSubTab::Sparring {
         render_sparring(ui, pieces, audio, settings, engine_available, blown_wins, st, &mut actions);
@@ -404,158 +413,38 @@ fn render_sparring(
             "black"
         };
 
-    ui.columns(2, |cols| {
-        let props = BoardProps {
-            id_salt: "sparring_board",
-            fen: &st.spar_fen,
-            orientation: st.spar_color,
-            theme: settings.board_theme,
-            last_move: last_mv,
-            highlights: &[],
-            arrows: &[],
-            eval_cp: st.spar_eval_cp,
-            eval_mate: st.spar_eval_mate,
-            show_eval_bar: true,
-            grade_badge: None,
-            white_player: PlayerStrip {
-                name: if st.spar_color == Color::White { "You" } else { opp_name },
-                elo: if st.spar_color == Color::White || st.spar_full || st.spar_use_custom {
-                    None
-                } else {
-                    Some(st.spar_elo as i32)
-                },
-                clock: None,
-                accuracy: None,
-                color: Color::White,
-            },
-            black_player: PlayerStrip {
-                name: if st.spar_color == Color::Black { "You" } else { opp_name },
-                elo: if st.spar_color == Color::Black || st.spar_full || st.spar_use_custom {
-                    None
-                } else {
-                    Some(st.spar_elo as i32)
-                },
-                clock: None,
-                accuracy: None,
-                color: Color::Black,
-            },
-            can_move: !st.spar_thinking && !st.spar_game_over && turn_matches,
-            is_exploring: false,
-            can_prev: !st.spar_history.is_empty() && !st.spar_thinking,
-            can_next: false,
-            show_autoplay: false,
-            is_playing: false,
-            max_board_size: 1200.0,
-        };
-        let b_act = render_board_stage(&mut cols[0], pieces, &props, &mut st.spar_board);
-        if b_act.flip {
-            st.spar_color = !st.spar_color;
-        }
-        if b_act.first {
-            st.spar_fen = st.spar_start_fen.clone();
-            st.spar_history.clear();
-            st.spar_game_over = false;
-            st.spar_eval_cp = None;
-            st.spar_eval_mate = None;
-            st.spar_status = "Reset to start position.".to_string();
-        }
-        if b_act.prev && !st.spar_history.is_empty() && !st.spar_thinking {
-            let drop = if st.spar_history.len() >= 2 && turn_matches {
-                2
-            } else {
-                1
-            };
-            let new_len = st.spar_history.len().saturating_sub(drop);
-            st.spar_history.truncate(new_len);
-            st.spar_fen = st
-                .spar_history
-                .last()
-                .map(|m| m.fen.clone())
-                .unwrap_or_else(|| st.spar_start_fen.clone());
-            st.spar_game_over = false;
-            st.spar_status = "Undid last turn.".to_string();
-        }
-        if let Some(pm) = b_act.user_move {
-            if let Ok(mut board) = parse_fen(&st.spar_fen) {
-                if let Some(mv) = find_legal_move(&board, pm.from, pm.to, pm.promotion) {
-                    let san = move_to_san(&board, mv);
-                    let uci = mv.to_uci(CastlingMode::Standard).to_string();
-                    board.play_unchecked(mv);
-                    let next_fen = pos_to_fen(&board);
-                    audio.play_san(Some(&san));
-                    st.spar_history.push(SparHistMove {
-                        fen: next_fen.clone(),
-                        san,
-                        uci,
-                    });
-                    st.spar_fen = next_fen.clone();
-                    if board.is_game_over() {
-                        st.spar_game_over = true;
-                        st.spar_status = if board.is_checkmate() {
-                            "Checkmate.".to_string()
-                        } else {
-                            "Draw / game over.".to_string()
-                        };
-                    } else if engine_available {
-                        st.spar_thinking = true;
-                        st.spar_status = "Thinking...".to_string();
-                        actions.request_sparring_move = Some((
-                            next_fen,
-                            st.spar_elo,
-                            st.spar_full,
-                            st.spar_use_custom,
-                        ));
-                    }
-                }
-            }
-        }
+    let avail = ui.available_size();
+    let target_board_w = (avail.y - 104.0).clamp(340.0, 1200.0) + 64.0;
+    let right_default = (avail.x - target_board_w).clamp(380.0, 860.0);
 
-        let panel_ui = &mut cols[1];
-        egui::ScrollArea::vertical().id_salt("spar_scroll").show(panel_ui, |ui| {
-            subtle_card_frame().show(ui, |ui| {
-                ui.label(RichText::new("OPPONENT STRENGTH").color(TEXT_MUTED).size(10.5).strong());
-                ui.checkbox(&mut st.spar_full, "Full-strength Stockfish");
-                if !st.spar_full && !st.spar_use_custom {
+    egui::Panel::right("drills_panel_v2")
+        .resizable(true)
+        .default_size(right_default)
+        .min_size(340.0)
+        .max_size(960.0)
+        .frame(
+            egui::Frame::new()
+                .fill(crate::ui::theme::BG_SURFACE)
+                .stroke(egui::Stroke::new(1.0, crate::ui::theme::BORDER))
+                .inner_margin(egui::Margin::same(12)),
+        )
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt("spar_scroll").show(ui, |ui| {
+                subtle_card_frame().show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(RichText::new("OPPONENT STRENGTH").color(TEXT_MUTED).size(10.5).strong());
                     ui.horizontal(|ui| {
-                        ui.label("UCI_Elo:");
-                        ui.add(egui::Slider::new(&mut st.spar_elo, 1320..=2800));
-                    });
-                }
-                if settings.sparring_engine_cmd.is_some() {
-                    ui.checkbox(&mut st.spar_use_custom, "Use custom UCI engine (Maia/lc0)");
-                }
-                ui.label(RichText::new(&st.spar_status).color(TEXT_PRIMARY).size(12.0));
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .add_enabled(!st.spar_history.is_empty() && !st.spar_thinking, egui::Button::new("Undo"))
-                        .clicked()
-                    {
-                        let drop = if st.spar_history.len() >= 2 && turn_matches { 2 } else { 1 };
-                        let new_len = st.spar_history.len().saturating_sub(drop);
-                        st.spar_history.truncate(new_len);
-                        st.spar_fen = st
-                            .spar_history
-                            .last()
-                            .map(|m| m.fen.clone())
-                            .unwrap_or_else(|| st.spar_start_fen.clone());
-                        st.spar_game_over = false;
-                        st.spar_status = "Undid last turn.".to_string();
-                    }
-                    if ui.button("Reset").clicked() {
-                        st.spar_fen = st.spar_start_fen.clone();
-                        st.spar_history.clear();
-                        st.spar_game_over = false;
-                        st.spar_eval_cp = None;
-                        st.spar_eval_mate = None;
-                        st.spar_status = "Position reset.".to_string();
-                    }
-                    if ui.button("Open in Deep Dive").clicked() {
-                        actions.open_deep_fen = Some(st.spar_fen.clone());
-                    }
-                    if !turn_matches && !st.spar_game_over {
-                        if ui
-                            .add_enabled(engine_available && !st.spar_thinking, primary_button("Engine move now"))
-                            .clicked()
+                        ui.label(RichText::new("Side:").color(TEXT_SECONDARY));
+                        let prev_col = st.spar_color;
+                        ui.selectable_value(&mut st.spar_color, Color::White, "White");
+                        ui.selectable_value(&mut st.spar_color, Color::Black, "Black");
+                        if st.spar_color != prev_col
+                            && st.spar_history.is_empty()
+                            && st.spar_color == Color::Black
+                            && turn_color_str(&st.spar_fen) == "white"
+                            && engine_available
+                            && !st.spar_thinking
+                            && !st.spar_game_over
                         {
                             st.spar_thinking = true;
                             st.spar_status = "Thinking...".to_string();
@@ -566,86 +455,283 @@ fn render_sparring(
                                 st.spar_use_custom,
                             ));
                         }
-                    }
-                });
-            });
-
-            if !blown_wins.is_empty() {
-                ui.add_space(6.0);
-                subtle_card_frame().show(ui, |ui| {
-                    ui.label(RichText::new("LOAD FROM BLOWN WINS").color(TEXT_MUTED).size(10.5).strong());
-                    for bw in blown_wins.iter().take(5) {
-                        let lbl = format!(
-                            "vs {} ({})  |  {}",
-                            bw.opponent,
-                            bw.color,
-                            format_eval(bw.peak_eval_cp, bw.peak_mate)
-                        );
-                        if ui.button(lbl).clicked() {
-                            let col = if bw.color == "black" {
-                                Color::Black
+                    });
+                    ui.checkbox(&mut st.spar_full, "Full-strength Stockfish");
+                    if !st.spar_full && !st.spar_use_custom {
+                        st.spar_elo = st.spar_elo.clamp(1320, 3190);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Elo Strength")
+                                    .color(TEXT_PRIMARY)
+                                    .strong()
+                                    .size(12.0),
+                            );
+                            let badge = if st.spar_elo <= 1320 {
+                                format!("Chud ({})", st.spar_elo)
+                            } else if st.spar_elo >= 3190 {
+                                format!("Chad ({})", st.spar_elo)
                             } else {
-                                Color::White
+                                format!("{} Elo", st.spar_elo)
                             };
-                            st.apply_sparring_seed(SparringSeed {
-                                fen: bw.fen_at_peak.clone(),
-                                label: format!(
-                                    "vs {} (peak {})",
-                                    bw.opponent,
-                                    format_eval(bw.peak_eval_cp, bw.peak_mate)
-                                ),
-                                color: col,
-                            });
-                        }
+                            ui.label(
+                                RichText::new(badge)
+                                    .monospace()
+                                    .color(crate::ui::theme::INFO_BLUE)
+                                    .size(11.5),
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            if ui.small_button("Chud (1320)").clicked() {
+                                st.spar_elo = 1320;
+                            }
+                            ui.add(egui::Slider::new(&mut st.spar_elo, 1320..=3190));
+                            if ui.small_button("Chad (3190)").clicked() {
+                                st.spar_elo = 3190;
+                            }
+                        });
                     }
+                    if settings.sparring_engine_cmd.is_some() {
+                        ui.checkbox(&mut st.spar_use_custom, "Use custom UCI engine (Maia/lc0)");
+                    }
+                    ui.label(RichText::new(&st.spar_status).color(TEXT_PRIMARY).size(12.0));
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .add_enabled(!st.spar_history.is_empty() && !st.spar_thinking, egui::Button::new("Undo"))
+                            .clicked()
+                        {
+                            let drop = if st.spar_history.len() >= 2 && turn_matches { 2 } else { 1 };
+                            let new_len = st.spar_history.len().saturating_sub(drop);
+                            st.spar_history.truncate(new_len);
+                            st.spar_fen = st
+                                .spar_history
+                                .last()
+                                .map(|m| m.fen.clone())
+                                .unwrap_or_else(|| st.spar_start_fen.clone());
+                            st.spar_game_over = false;
+                            st.spar_status = "Undid last turn.".to_string();
+                        }
+                        if ui.button("Reset").clicked() {
+                            st.spar_fen = st.spar_start_fen.clone();
+                            st.spar_history.clear();
+                            st.spar_game_over = false;
+                            st.spar_eval_cp = None;
+                            st.spar_eval_mate = None;
+                            st.spar_status = "Position reset.".to_string();
+                        }
+                        if ui.button("Open in Deep Dive").clicked() {
+                            actions.open_deep_fen = Some(st.spar_fen.clone());
+                        }
+                        if !turn_matches && !st.spar_game_over {
+                            if ui
+                                .add_enabled(engine_available && !st.spar_thinking, primary_button("Engine move now"))
+                                .clicked()
+                            {
+                                st.spar_thinking = true;
+                                st.spar_status = "Thinking...".to_string();
+                                actions.request_sparring_move = Some((
+                                    st.spar_fen.clone(),
+                                    st.spar_elo,
+                                    st.spar_full,
+                                    st.spar_use_custom,
+                                ));
+                            }
+                        }
+                    });
                 });
-            }
 
-            ui.add_space(6.0);
-            subtle_card_frame().show(ui, |ui| {
-                ui.label(RichText::new("CUSTOM FEN").color(TEXT_MUTED).size(10.5).strong());
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut st.custom_fen_input)
-                            .font(egui::TextStyle::Monospace)
-                            .hint_text("Paste FEN...")
-                            .desired_width(240.0),
-                    );
-                    if ui.button("Load").clicked() {
-                        match parse_fen(st.custom_fen_input.trim()) {
-                            Ok(pos) => {
-                                let fen = pos_to_fen(&pos);
-                                let col = pos.turn();
+                if !blown_wins.is_empty() {
+                    ui.add_space(6.0);
+                    subtle_card_frame().show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.label(RichText::new("LOAD FROM BLOWN WINS").color(TEXT_MUTED).size(10.5).strong());
+                        for bw in blown_wins.iter().take(5) {
+                            let lbl = format!(
+                                "vs {} ({})  |  {}",
+                                bw.opponent,
+                                bw.color,
+                                format_eval(bw.peak_eval_cp, bw.peak_mate)
+                            );
+                            if ui.button(lbl).clicked() {
+                                let col = if bw.color == "black" {
+                                    Color::Black
+                                } else {
+                                    Color::White
+                                };
                                 st.apply_sparring_seed(SparringSeed {
-                                    fen,
-                                    label: "Custom FEN".to_string(),
+                                    fen: bw.fen_at_peak.clone(),
+                                    label: format!(
+                                        "vs {} (peak {})",
+                                        bw.opponent,
+                                        format_eval(bw.peak_eval_cp, bw.peak_mate)
+                                    ),
                                     color: col,
                                 });
                             }
-                            Err(_) => st.spar_status = "Invalid FEN string.".to_string(),
                         }
+                    });
+                }
+
+                ui.add_space(6.0);
+                subtle_card_frame().show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(RichText::new("CUSTOM FEN").color(TEXT_MUTED).size(10.5).strong());
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut st.custom_fen_input)
+                                .font(egui::TextStyle::Monospace)
+                                .hint_text("Paste FEN...")
+                                .desired_width((ui.available_width() - 62.0).max(160.0)),
+                        );
+                        if ui.button("Load").clicked() {
+                            match parse_fen(st.custom_fen_input.trim()) {
+                                Ok(pos) => {
+                                    let fen = pos_to_fen(&pos);
+                                    let col = pos.turn();
+                                    st.apply_sparring_seed(SparringSeed {
+                                        fen,
+                                        label: "Custom FEN".to_string(),
+                                        color: col,
+                                    });
+                                }
+                                Err(_) => st.spar_status = "Invalid FEN string.".to_string(),
+                            }
+                        }
+                    });
+                });
+
+                ui.add_space(6.0);
+                subtle_card_frame().show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(RichText::new("SPARRING MOVES").color(TEXT_MUTED).size(10.5).strong());
+                    if st.spar_history.is_empty() {
+                        ui.label(RichText::new("Make a move on the board to begin.").color(TEXT_MUTED));
+                    } else {
+                        let line = st
+                            .spar_history
+                            .iter()
+                            .enumerate()
+                            .map(|(i, m)| format!("{}. {}", i + 1, m.san))
+                            .collect::<Vec<_>>()
+                            .join("  ");
+                        ui.label(RichText::new(line).monospace().color(TEXT_SECONDARY));
                     }
                 });
             });
-
-            ui.add_space(6.0);
-            subtle_card_frame().show(ui, |ui| {
-                ui.label(RichText::new("SPARRING MOVES").color(TEXT_MUTED).size(10.5).strong());
-                if st.spar_history.is_empty() {
-                    ui.label(RichText::new("Make a move on the board to begin.").color(TEXT_MUTED));
-                } else {
-                    let line = st
-                        .spar_history
-                        .iter()
-                        .enumerate()
-                        .map(|(i, m)| format!("{}. {}", i + 1, m.san))
-                        .collect::<Vec<_>>()
-                        .join("  ");
-                    ui.label(RichText::new(line).monospace().color(TEXT_SECONDARY));
-                }
-            });
         });
-    });
+
+    egui::CentralPanel::default()
+        .frame(
+            egui::Frame::new()
+                .fill(crate::ui::theme::BG_BASE)
+                .inner_margin(egui::Margin::same(10)),
+        )
+        .show(ui, |ui| {
+            let props = BoardProps {
+                id_salt: "sparring_board",
+                fen: &st.spar_fen,
+                orientation: st.spar_color,
+                theme: settings.board_theme,
+                last_move: last_mv,
+                highlights: &[],
+                arrows: &[],
+                eval_cp: st.spar_eval_cp,
+                eval_mate: st.spar_eval_mate,
+                show_eval_bar: true,
+                grade_badge: None,
+                white_player: PlayerStrip {
+                    name: if st.spar_color == Color::White { "You" } else { opp_name },
+                    elo: if st.spar_color == Color::White || st.spar_full || st.spar_use_custom {
+                        None
+                    } else {
+                        Some(st.spar_elo as i32)
+                    },
+                    clock: None,
+                    accuracy: None,
+                    color: Color::White,
+                },
+                black_player: PlayerStrip {
+                    name: if st.spar_color == Color::Black { "You" } else { opp_name },
+                    elo: if st.spar_color == Color::Black || st.spar_full || st.spar_use_custom {
+                        None
+                    } else {
+                        Some(st.spar_elo as i32)
+                    },
+                    clock: None,
+                    accuracy: None,
+                    color: Color::Black,
+                },
+                can_move: !st.spar_thinking && !st.spar_game_over && turn_matches,
+                is_exploring: false,
+                can_prev: !st.spar_history.is_empty() && !st.spar_thinking,
+                can_next: false,
+                show_autoplay: false,
+                is_playing: false,
+                autoplay_speed_label: None,
+                max_board_size: 1200.0,
+            };
+            let b_act = render_board_stage(ui, pieces, &props, &mut st.spar_board);
+            if b_act.flip {
+                st.spar_color = !st.spar_color;
+            }
+            if b_act.first {
+                st.spar_fen = st.spar_start_fen.clone();
+                st.spar_history.clear();
+                st.spar_game_over = false;
+                st.spar_eval_cp = None;
+                st.spar_eval_mate = None;
+                st.spar_status = "Reset to start position.".to_string();
+            }
+            if b_act.prev && !st.spar_history.is_empty() && !st.spar_thinking {
+                let drop = if st.spar_history.len() >= 2 && turn_matches {
+                    2
+                } else {
+                    1
+                };
+                let new_len = st.spar_history.len().saturating_sub(drop);
+                st.spar_history.truncate(new_len);
+                st.spar_fen = st
+                    .spar_history
+                    .last()
+                    .map(|m| m.fen.clone())
+                    .unwrap_or_else(|| st.spar_start_fen.clone());
+                st.spar_game_over = false;
+                st.spar_status = "Undid last turn.".to_string();
+            }
+            if let Some(pm) = b_act.user_move {
+                if let Ok(mut board) = parse_fen(&st.spar_fen) {
+                    if let Some(mv) = find_legal_move(&board, pm.from, pm.to, pm.promotion) {
+                        let san = move_to_san(&board, mv);
+                        let uci = mv.to_uci(CastlingMode::Standard).to_string();
+                        board.play_unchecked(mv);
+                        let next_fen = pos_to_fen(&board);
+                        audio.play_san(Some(&san));
+                        st.spar_history.push(SparHistMove {
+                            fen: next_fen.clone(),
+                            san,
+                            uci,
+                        });
+                        st.spar_fen = next_fen.clone();
+                        if board.is_game_over() {
+                            st.spar_game_over = true;
+                            st.spar_status = if board.is_checkmate() {
+                                "Checkmate.".to_string()
+                            } else {
+                                "Draw / game over.".to_string()
+                            };
+                        } else if engine_available {
+                            st.spar_thinking = true;
+                            st.spar_status = "Thinking...".to_string();
+                            actions.request_sparring_move = Some((
+                                next_fen,
+                                st.spar_elo,
+                                st.spar_full,
+                                st.spar_use_custom,
+                            ));
+                        }
+                    }
+                }
+            }
+        });
 }
 
 fn render_puzzle_workspace(
@@ -695,493 +781,525 @@ fn render_puzzle_workspace(
         .unwrap_or("Black")
         .to_string();
 
-    ui.columns(2, |cols| {
-        let props = BoardProps {
-            id_salt: "drill_board",
-            fen: &st.drill_fen,
-            orientation,
-            theme: board_theme,
-            last_move: st.drill_last_move,
-            highlights: &[],
-            arrows: &arrows,
-            eval_cp: None,
-            eval_mate: None,
-            show_eval_bar: false,
-            grade_badge: None,
-            white_player: PlayerStrip {
-                name: &w_name,
-                elo: None,
-                clock: None,
-                accuracy: None,
-                color: Color::White,
-            },
-            black_player: PlayerStrip {
-                name: &b_name,
-                elo: None,
-                clock: None,
-                accuracy: None,
-                color: Color::Black,
-            },
-            can_move: active_drill.is_some() && !st.drill_solved,
-            is_exploring: false,
-            can_prev: st.sub_tab == DrillsSubTab::Srs && st.srs_index > 0,
-            can_next: st.sub_tab == DrillsSubTab::Srs && st.srs_index + 1 < st.drills.len(),
-            show_autoplay: false,
-            is_playing: false,
-            max_board_size: 1200.0,
-        };
-        let b_act = render_board_stage(&mut cols[0], pieces, &props, &mut st.drill_board);
-        if b_act.first && st.sub_tab == DrillsSubTab::Srs {
-            st.srs_index = 0;
-        } else if b_act.prev && st.sub_tab == DrillsSubTab::Srs && st.srs_index > 0 {
-            st.srs_index -= 1;
-        } else if b_act.next && st.sub_tab == DrillsSubTab::Srs && st.srs_index + 1 < st.drills.len() {
-            st.srs_index += 1;
-        } else if b_act.last && st.sub_tab == DrillsSubTab::Srs {
-            st.srs_index = st.drills.len().saturating_sub(1);
-        }
+    let avail = ui.available_size();
+    let target_board_w = (avail.y - 104.0).clamp(340.0, 1200.0) + 64.0;
+    let right_default = (avail.x - target_board_w).clamp(380.0, 860.0);
 
-        if let Some(pm) = b_act.user_move {
-            if let Some(ref d) = active_drill {
-                if let Ok(mut board) = parse_fen(&st.drill_fen) {
-                    if let Some(mv) = find_legal_move(&board, pm.from, pm.to, pm.promotion) {
-                        let san = move_to_san(&board, mv);
-                        let played_uci = mv.to_uci(CastlingMode::Standard).to_string();
-                        let expected_uci = d
-                            .solution_pv
-                            .get(st.drill_pv_step)
-                            .map(String::as_str)
-                            .unwrap_or(d.solution_uci.as_str());
-
-                        if played_uci == expected_uci
-                            || played_uci[..4] == expected_uci[..4.min(expected_uci.len())]
-                        {
-                            board.play_unchecked(mv);
-                            let mut next_fen = pos_to_fen(&board);
-                            let mut next_last = split_uci(&played_uci);
-                            let mut next_step = st.drill_pv_step + 1;
-
-                            if next_step == 1 {
-                                if let Some(reply_uci) = d.solution_pv.get(1) {
-                                    if let Some(rm) = uci_to_move(&board, reply_uci) {
-                                        board.play_unchecked(rm);
-                                        next_fen = pos_to_fen(&board);
-                                        next_last = split_uci(reply_uci);
-                                        next_step += 1;
-                                    }
-                                }
-                            }
-
-                            st.drill_fen = next_fen;
-                            st.drill_last_move = next_last;
-                            st.drill_pv_step = next_step;
-                            st.show_hint = false;
-
-                            let finished =
-                                next_step >= d.solution_pv.len().min(3) || next_step == 1;
-                            if finished {
-                                audio.play(SoundKind::Correct);
-                                st.drill_solved = true;
-                                st.drill_banner = Some((
-                                    1,
-                                    format!(
-                                        "Correct. Best move was {}.",
-                                        d.best_san.as_deref().unwrap_or(expected_uci)
-                                    ),
-                                ));
-                                st.record_attempt(store, !st.drill_failed_once);
-                            } else {
-                                audio.play_san(Some(&san));
-                                st.drill_banner =
-                                    Some((0, "Good move. Find the follow-up.".to_string()));
-                            }
-                        } else {
-                            audio.play(SoundKind::Wrong);
-                            st.drill_failed_once = true;
-                            st.drill_banner = Some((
-                                -1,
-                                format!("Not {}. Try again or click Hint.", san),
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-
-        let panel_ui = &mut cols[1];
-        egui::ScrollArea::vertical().id_salt("drill_panel_scroll").show(panel_ui, |ui| {
-            if st.sub_tab == DrillsSubTab::Srs {
-                subtle_card_frame().show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("BLUNDER PUZZLE QUEUE").color(TEXT_MUTED).size(10.5).strong());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("Extract Drills").clicked() {
-                                if let Ok((scanned, bundles)) =
-                                    store.get_reviewed_games_and_moves(None, None, None)
-                                {
-                                    let mut added = 0usize;
-                                    for b in &bundles {
-                                        for c in extract_drills_from_review(&b.game, &b.review, None, 8.0) {
-                                            if let Ok((_, created)) = store.upsert_drill(&c) {
-                                                if created {
-                                                    added += 1;
+    egui::Panel::right("drills_panel_v2")
+        .resizable(true)
+        .default_size(right_default)
+        .min_size(340.0)
+        .max_size(960.0)
+        .frame(
+            egui::Frame::new()
+                .fill(crate::ui::theme::BG_SURFACE)
+                .stroke(egui::Stroke::new(1.0, crate::ui::theme::BORDER))
+                .inner_margin(egui::Margin::same(12)),
+        )
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("drill_panel_scroll")
+                .show(ui, |ui| {
+                    if st.sub_tab == DrillsSubTab::Srs {
+                        subtle_card_frame().show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("BLUNDER PUZZLE QUEUE").color(TEXT_MUTED).size(10.5).strong());
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if ui.button("Extract Drills").clicked() {
+                                        if let Ok((scanned, bundles)) =
+                                            store.get_reviewed_games_and_moves(None, None, None)
+                                        {
+                                            let mut added = 0usize;
+                                            for b in &bundles {
+                                                for c in extract_drills_from_review(&b.game, &b.review, None, 8.0) {
+                                                    if let Ok((_, created)) = store.upsert_drill(&c) {
+                                                        if created {
+                                                            added += 1;
+                                                        }
+                                                    }
                                                 }
                                             }
+                                            st.reload_drills(store);
+                                            st.drill_banner = Some((
+                                                1,
+                                                format!(
+                                                    "Scanned {} game(s). Added {} new drill(s) ({} total).",
+                                                    scanned,
+                                                    added,
+                                                    st.drills.len()
+                                                ),
+                                            ));
                                         }
                                     }
+                                });
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                let prev_due = st.due_only;
+                                let prev_tag = st.tag_filter.clone();
+                                ui.checkbox(&mut st.due_only, "Due only");
+                                ui.checkbox(&mut st.auto_advance, "Auto-next");
+                                egui::ComboBox::from_id_salt("drill_tag_filter")
+                                    .selected_text(if st.tag_filter.is_empty() {
+                                        "All motifs".to_string()
+                                    } else {
+                                        st.tag_filter.replace('_', " ")
+                                    })
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut st.tag_filter, String::new(), "All motifs");
+                                        for t in &st.tags {
+                                            ui.selectable_value(
+                                                &mut st.tag_filter,
+                                                t.clone(),
+                                                t.replace('_', " "),
+                                            );
+                                        }
+                                    });
+                                if prev_due != st.due_only || prev_tag != st.tag_filter {
                                     st.reload_drills(store);
+                                }
+                            });
+                        });
+
+                        ui.add_space(6.0);
+                        if let Some(ref d) = active_drill {
+                            subtle_card_frame().show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Drill {} / {}",
+                                            st.srs_index + 1,
+                                            st.drills.len()
+                                        ))
+                                        .monospace()
+                                        .color(TEXT_SECONDARY),
+                                    );
+                                    if let Some(ref cls) = d.classification {
+                                        let meta = grade_meta(cls);
+                                        badge_chip(
+                                            ui,
+                                            d.headline.as_deref().unwrap_or(meta.label),
+                                            meta.color,
+                                            meta.bg,
+                                        );
+                                    }
+                                });
+                                if let Some((kind, ref text)) = st.drill_banner {
+                                    let col = match kind {
+                                        1 => GREEN,
+                                        -1 => ACCENT_RED,
+                                        _ => TEXT_PRIMARY,
+                                    };
+                                    ui.label(RichText::new(text).color(col));
+                                }
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Reps: {}  |  Ease: {:.2}  |  PV gap: +{:.0}%",
+                                        d.reps,
+                                        d.ease_factor,
+                                        d.pv_gap_win.unwrap_or(0.0)
+                                    ))
+                                    .monospace()
+                                    .color(TEXT_MUTED)
+                                    .size(11.0),
+                                );
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui.button("Hint").clicked() {
+                                        st.show_hint = true;
+                                    }
+                                    if ui
+                                        .add_enabled(!st.drill_solved, egui::Button::new("Show Solution"))
+                                        .clicked()
+                                    {
+                                        st.drill_failed_once = true;
+                                        st.show_hint = true;
+                                        st.drill_solved = true;
+                                        st.drill_banner = Some((
+                                            -1,
+                                            format!(
+                                                "Solution: {} (pv gap +{:.0} win%).",
+                                                d.best_san.as_deref().unwrap_or(&d.solution_uci),
+                                                d.pv_gap_win.unwrap_or(0.0)
+                                            ),
+                                        ));
+                                        st.record_attempt(store, false);
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            st.srs_index + 1 < st.drills.len(),
+                                            primary_button("Next Drill"),
+                                        )
+                                        .clicked()
+                                    {
+                                        st.srs_index += 1;
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    if ui.small_button("Open Game").clicked() {
+                                        actions.inspect_move = Some((d.game_id, d.ply));
+                                    }
+                                    if ui.small_button("Spar Position").clicked() {
+                                        let col = if d.player_color.as_deref() == Some("black") {
+                                            Color::Black
+                                        } else {
+                                            Color::White
+                                        };
+                                        st.apply_sparring_seed(SparringSeed {
+                                            fen: d.fen.clone(),
+                                            label: format!("Drill from {} vs {}", w_name, b_name),
+                                            color: col,
+                                        });
+                                    }
+                                });
+                            });
+                        } else {
+                            subtle_card_frame().show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.label(
+                                    RichText::new("No drills in queue. Review games (or click Extract Drills) to generate MultiPV-2 verified puzzles.")
+                                        .color(TEXT_MUTED),
+                                );
+                            });
+                        }
+                    } else {
+                        // Woodpecker Cycles
+                        subtle_card_frame().show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.label(RichText::new("NEW WOODPECKER SET").color(TEXT_MUTED).size(10.5).strong());
+                            ui.add(
+                                egui::TextEdit::singleline(&mut st.new_set_name)
+                                    .hint_text("Set name")
+                                    .desired_width(f32::INFINITY),
+                            );
+                            ui.horizontal_wrapped(|ui| {
+                                egui::ComboBox::from_id_salt("wp_size")
+                                    .selected_text(if st.new_set_size >= 200 {
+                                        "All".to_string()
+                                    } else {
+                                        format!("{} puzzles", st.new_set_size)
+                                    })
+                                    .show_ui(ui, |ui| {
+                                        for n in [5usize, 10, 20, 50, 200] {
+                                            ui.selectable_value(
+                                                &mut st.new_set_size,
+                                                n,
+                                                if n == 200 { "All".to_string() } else { format!("{} puzzles", n) },
+                                            );
+                                        }
+                                    });
+                                egui::ComboBox::from_id_salt("wp_tag")
+                                    .selected_text(if st.new_set_tag.is_empty() {
+                                        "All motifs".to_string()
+                                    } else {
+                                        st.new_set_tag.replace('_', " ")
+                                    })
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut st.new_set_tag, String::new(), "All motifs");
+                                        for t in &st.tags {
+                                            ui.selectable_value(&mut st.new_set_tag, t.clone(), t.replace('_', " "));
+                                        }
+                                    });
+                                egui::ComboBox::from_id_salt("wp_col")
+                                    .selected_text(&st.new_set_color)
+                                    .show_ui(ui, |ui| {
+                                        for c in ["all", "white", "black"] {
+                                            ui.selectable_value(&mut st.new_set_color, c.to_string(), c);
+                                        }
+                                    });
+                                egui::ComboBox::from_id_salt("wp_gap")
+                                    .selected_text(format!("Gap >= {:.0}%", st.new_set_min_gap))
+                                    .show_ui(ui, |ui| {
+                                        for g in [8.0_f64, 12.0, 18.0] {
+                                            ui.selectable_value(&mut st.new_set_min_gap, g, format!("Gap >= {:.0}%", g));
+                                        }
+                                    });
+                            });
+                            if ui.add(primary_button("Create Woodpecker Set")).clicked() {
+                                let tag_opt = if st.new_set_tag.is_empty() {
+                                    None
+                                } else {
+                                    Some(st.new_set_tag.as_str())
+                                };
+                                let col_opt = if st.new_set_color == "all" {
+                                    None
+                                } else {
+                                    Some(st.new_set_color.as_str())
+                                };
+                                let matching = store
+                                    .list_drills(None, false, tag_opt, col_opt, Some(st.new_set_min_gap), st.new_set_size)
+                                    .unwrap_or_default();
+                                let ids: Vec<i64> = matching.iter().map(|d| d.id).collect();
+                                if ids.is_empty() {
+                                    st.drill_banner = Some((-1, "No drills matched those filters.".to_string()));
+                                } else if let Ok(cyc) = store.create_woodpecker_cycle(
+                                    &st.new_set_name,
+                                    &ids,
+                                    1,
+                                    tag_opt,
+                                    col_opt,
+                                    Some(st.new_set_min_gap),
+                                ) {
+                                    st.cycle_drills = store.get_woodpecker_drills(&cyc).unwrap_or_default();
+                                    st.active_cycle = Some(cyc);
+                                    st.reload_cycles(store);
+                                }
+                            }
+                        });
+
+                        if let (Some(ref cyc), Some(ref d)) = (st.active_cycle.clone(), active_drill.clone()) {
+                            if cyc.status == "active" {
+                                ui.add_space(6.0);
+                                subtle_card_frame().show(ui, |ui| {
+                                    ui.set_min_width(ui.available_width());
+                                    ui.label(
+                                        RichText::new(format!("{} - Cycle {}", cyc.name, cyc.cycle_number))
+                                            .strong(),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Puzzle {} / {}  |  {} ok / {} miss",
+                                            cyc.current_index + 1,
+                                            cyc.drill_ids.len(),
+                                            cyc.solved_count,
+                                            cyc.failed_count
+                                        ))
+                                        .monospace()
+                                        .color(TEXT_SECONDARY)
+                                        .size(11.5),
+                                    );
+                                    if let Some((kind, ref text)) = st.drill_banner {
+                                        let col = match kind {
+                                            1 => GREEN,
+                                            -1 => ACCENT_RED,
+                                            _ => TEXT_PRIMARY,
+                                        };
+                                        ui.label(RichText::new(text).color(col));
+                                    }
+                                    ui.horizontal(|ui| {
+                                        if ui.button("Hint").clicked() {
+                                            st.show_hint = true;
+                                        }
+                                        if ui.button("Skip / Reveal").clicked() {
+                                            st.drill_failed_once = true;
+                                            st.show_hint = true;
+                                            st.drill_solved = true;
+                                            st.drill_banner = Some((
+                                                -1,
+                                                format!(
+                                                    "Solution: {}",
+                                                    d.best_san.as_deref().unwrap_or(&d.solution_uci)
+                                                ),
+                                            ));
+                                            st.record_attempt(store, false);
+                                        }
+                                    });
+                                });
+                            }
+                        }
+
+                        if !st.groups.is_empty() {
+                            ui.add_space(6.0);
+                            subtle_card_frame().show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.label(RichText::new("CYCLE PROGRESSION").color(TEXT_MUTED).size(10.5).strong());
+                                for g in &st.groups {
+                                    ui.label(RichText::new(&g.name).strong());
+                                    render_woodpecker_chart(ui, g);
+                                    egui::Grid::new(("wp_tbl", &g.name))
+                                        .num_columns(5)
+                                        .spacing([12.0, 2.0])
+                                        .show(ui, |ui| {
+                                            for h in ["Cycle", "Acc", "Time", "Sec/P", "Speedup"] {
+                                                ui.label(RichText::new(h).color(TEXT_MUTED).size(10.5));
+                                            }
+                                            ui.end_row();
+                                            for r in &g.cycles {
+                                                ui.label(RichText::new(format!("#{}", r.cycle_number)).monospace());
+                                                ui.label(RichText::new(format!("{:.0}%", r.accuracy_pct)).monospace());
+                                                ui.label(RichText::new(format_duration_ms(r.total_elapsed_ms)).monospace());
+                                                ui.label(RichText::new(format!("{:.1}s", r.sec_per_puzzle)).monospace());
+                                                let sp = if r.speedup_pct > 0.0 {
+                                                    format!("+{:.0}%", r.speedup_pct)
+                                                } else {
+                                                    "-".to_string()
+                                                };
+                                                ui.label(
+                                                    RichText::new(sp)
+                                                        .monospace()
+                                                        .color(if r.speedup_pct > 0.0 { GREEN } else { TEXT_MUTED }),
+                                                );
+                                                ui.end_row();
+                                            }
+                                        });
+                                }
+                            });
+                        }
+
+                        ui.add_space(6.0);
+                        subtle_card_frame().show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.label(RichText::new("MANAGE CYCLES").color(TEXT_MUTED).size(10.5).strong());
+                            if st.cycles.is_empty() {
+                                ui.label(RichText::new("Create a set to train repeat-cycle pattern speed.").color(TEXT_MUTED));
+                            } else {
+                                for c in st.cycles.clone() {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(format!(
+                                            "{} (C{}) | {} | {}/{} | {}",
+                                            c.name,
+                                            c.cycle_number,
+                                            c.status,
+                                            c.solved_count,
+                                            c.drill_ids.len(),
+                                            format_duration_ms(c.total_elapsed_ms)
+                                        ));
+                                        if c.status == "active" {
+                                            if ui.small_button("Resume").clicked() {
+                                                st.cycle_drills = store.get_woodpecker_drills(&c).unwrap_or_default();
+                                                st.active_cycle = Some(c.clone());
+                                            }
+                                        } else if ui.small_button("Next Cycle").clicked() {
+                                            if let Ok(Some(next_c)) = store.start_next_woodpecker_cycle(c.id) {
+                                                st.cycle_drills = store.get_woodpecker_drills(&next_c).unwrap_or_default();
+                                                st.active_cycle = Some(next_c);
+                                                st.reload_cycles(store);
+                                            }
+                                        }
+                                        if ui.small_button("x").clicked() {
+                                            let _ = store.delete_woodpecker_cycle(c.id);
+                                            if st.active_cycle.as_ref().map(|a| a.id) == Some(c.id) {
+                                                st.active_cycle = None;
+                                                st.cycle_drills.clear();
+                                            }
+                                            st.reload_cycles(store);
+                                        }
+                                    });
+                                }
+                            }
+                        });
+                    }
+                });
+        });
+
+    egui::CentralPanel::default()
+        .frame(
+            egui::Frame::new()
+                .fill(crate::ui::theme::BG_BASE)
+                .inner_margin(egui::Margin::same(10)),
+        )
+        .show(ui, |ui| {
+            let props = BoardProps {
+                id_salt: "drill_board",
+                fen: &st.drill_fen,
+                orientation,
+                theme: board_theme,
+                last_move: st.drill_last_move,
+                highlights: &[],
+                arrows: &arrows,
+                eval_cp: None,
+                eval_mate: None,
+                show_eval_bar: false,
+                grade_badge: None,
+                white_player: PlayerStrip {
+                    name: &w_name,
+                    elo: None,
+                    clock: None,
+                    accuracy: None,
+                    color: Color::White,
+                },
+                black_player: PlayerStrip {
+                    name: &b_name,
+                    elo: None,
+                    clock: None,
+                    accuracy: None,
+                    color: Color::Black,
+                },
+                can_move: active_drill.is_some() && !st.drill_solved,
+                is_exploring: false,
+                can_prev: st.sub_tab == DrillsSubTab::Srs && st.srs_index > 0,
+                can_next: st.sub_tab == DrillsSubTab::Srs && st.srs_index + 1 < st.drills.len(),
+                show_autoplay: false,
+                is_playing: false,
+                autoplay_speed_label: None,
+                max_board_size: 1200.0,
+            };
+            let b_act = render_board_stage(ui, pieces, &props, &mut st.drill_board);
+            if b_act.first && st.sub_tab == DrillsSubTab::Srs {
+                st.srs_index = 0;
+            } else if b_act.prev && st.sub_tab == DrillsSubTab::Srs && st.srs_index > 0 {
+                st.srs_index -= 1;
+            } else if b_act.next && st.sub_tab == DrillsSubTab::Srs && st.srs_index + 1 < st.drills.len() {
+                st.srs_index += 1;
+            } else if b_act.last && st.sub_tab == DrillsSubTab::Srs {
+                st.srs_index = st.drills.len().saturating_sub(1);
+            }
+
+            if let Some(pm) = b_act.user_move {
+                if let Some(ref d) = active_drill {
+                    if let Ok(mut board) = parse_fen(&st.drill_fen) {
+                        if let Some(mv) = find_legal_move(&board, pm.from, pm.to, pm.promotion) {
+                            let san = move_to_san(&board, mv);
+                            let played_uci = mv.to_uci(CastlingMode::Standard).to_string();
+                            let expected_uci = d
+                                .solution_pv
+                                .get(st.drill_pv_step)
+                                .map(String::as_str)
+                                .unwrap_or(d.solution_uci.as_str());
+
+                            if played_uci == expected_uci
+                                || played_uci[..4] == expected_uci[..4.min(expected_uci.len())]
+                            {
+                                board.play_unchecked(mv);
+                                let mut next_fen = pos_to_fen(&board);
+                                let mut next_last = split_uci(&played_uci);
+                                let mut next_step = st.drill_pv_step + 1;
+
+                                if next_step == 1 {
+                                    if let Some(reply_uci) = d.solution_pv.get(1) {
+                                        if let Some(rm) = uci_to_move(&board, reply_uci) {
+                                            board.play_unchecked(rm);
+                                            next_fen = pos_to_fen(&board);
+                                            next_last = split_uci(reply_uci);
+                                            next_step += 1;
+                                        }
+                                    }
+                                }
+
+                                st.drill_fen = next_fen;
+                                st.drill_last_move = next_last;
+                                st.drill_pv_step = next_step;
+                                st.show_hint = false;
+
+                                let finished =
+                                    next_step >= d.solution_pv.len().min(3) || next_step == 1;
+                                if finished {
+                                    audio.play(SoundKind::Correct);
+                                    st.drill_solved = true;
                                     st.drill_banner = Some((
                                         1,
                                         format!(
-                                            "Scanned {} game(s). Added {} new drill(s) ({} total).",
-                                            scanned,
-                                            added,
-                                            st.drills.len()
+                                            "Correct. Best move was {}.",
+                                            d.best_san.as_deref().unwrap_or(expected_uci)
                                         ),
                                     ));
+                                    st.record_attempt(store, !st.drill_failed_once);
+                                } else {
+                                    audio.play_san(Some(&san));
+                                    st.drill_banner =
+                                        Some((0, "Good move. Find the follow-up.".to_string()));
                                 }
-                            }
-                        });
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        let prev_due = st.due_only;
-                        let prev_tag = st.tag_filter.clone();
-                        ui.checkbox(&mut st.due_only, "Due only");
-                        ui.checkbox(&mut st.auto_advance, "Auto-next");
-                        egui::ComboBox::from_id_salt("drill_tag_filter")
-                            .selected_text(if st.tag_filter.is_empty() {
-                                "All motifs".to_string()
                             } else {
-                                st.tag_filter.replace('_', " ")
-                            })
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut st.tag_filter, String::new(), "All motifs");
-                                for t in &st.tags {
-                                    ui.selectable_value(
-                                        &mut st.tag_filter,
-                                        t.clone(),
-                                        t.replace('_', " "),
-                                    );
-                                }
-                            });
-                        if prev_due != st.due_only || prev_tag != st.tag_filter {
-                            st.reload_drills(store);
-                        }
-                    });
-                });
-
-                ui.add_space(6.0);
-                if let Some(ref d) = active_drill {
-                    subtle_card_frame().show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(format!(
-                                    "Drill {} / {}",
-                                    st.srs_index + 1,
-                                    st.drills.len()
-                                ))
-                                .monospace()
-                                .color(TEXT_SECONDARY),
-                            );
-                            if let Some(ref cls) = d.classification {
-                                let meta = grade_meta(cls);
-                                badge_chip(
-                                    ui,
-                                    d.headline.as_deref().unwrap_or(meta.label),
-                                    meta.color,
-                                    meta.bg,
-                                );
-                            }
-                        });
-                        if let Some((kind, ref text)) = st.drill_banner {
-                            let col = match kind {
-                                1 => GREEN,
-                                -1 => ACCENT_RED,
-                                _ => TEXT_PRIMARY,
-                            };
-                            ui.label(RichText::new(text).color(col));
-                        }
-                        ui.label(
-                            RichText::new(format!(
-                                "Reps: {}  |  Ease: {:.2}  |  PV gap: +{:.0}%",
-                                d.reps,
-                                d.ease_factor,
-                                d.pv_gap_win.unwrap_or(0.0)
-                            ))
-                            .monospace()
-                            .color(TEXT_MUTED)
-                            .size(11.0),
-                        );
-                        ui.horizontal_wrapped(|ui| {
-                            if ui.button("Hint").clicked() {
-                                st.show_hint = true;
-                            }
-                            if ui
-                                .add_enabled(!st.drill_solved, egui::Button::new("Show Solution"))
-                                .clicked()
-                            {
+                                audio.play(SoundKind::Wrong);
                                 st.drill_failed_once = true;
-                                st.show_hint = true;
-                                st.drill_solved = true;
                                 st.drill_banner = Some((
                                     -1,
-                                    format!(
-                                        "Solution: {} (pv gap +{:.0} win%).",
-                                        d.best_san.as_deref().unwrap_or(&d.solution_uci),
-                                        d.pv_gap_win.unwrap_or(0.0)
-                                    ),
+                                    format!("Not {}. Try again or click Hint.", san),
                                 ));
-                                st.record_attempt(store, false);
                             }
-                            if ui
-                                .add_enabled(
-                                    st.srs_index + 1 < st.drills.len(),
-                                    primary_button("Next Drill"),
-                                )
-                                .clicked()
-                            {
-                                st.srs_index += 1;
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            if ui.small_button("Open Game").clicked() {
-                                actions.inspect_move = Some((d.game_id, d.ply));
-                            }
-                            if ui.small_button("Spar Position").clicked() {
-                                let col = if d.player_color.as_deref() == Some("black") {
-                                    Color::Black
-                                } else {
-                                    Color::White
-                                };
-                                st.apply_sparring_seed(SparringSeed {
-                                    fen: d.fen.clone(),
-                                    label: format!("Drill from {} vs {}", w_name, b_name),
-                                    color: col,
-                                });
-                            }
-                        });
-                    });
-                } else {
-                    subtle_card_frame().show(ui, |ui| {
-                        ui.label(
-                            RichText::new("No drills in queue. Review games (or click Extract Drills) to generate MultiPV-2 verified puzzles.")
-                                .color(TEXT_MUTED),
-                        );
-                    });
-                }
-            } else {
-                // Woodpecker Cycles
-                subtle_card_frame().show(ui, |ui| {
-                    ui.label(RichText::new("NEW WOODPECKER SET").color(TEXT_MUTED).size(10.5).strong());
-                    ui.add(
-                        egui::TextEdit::singleline(&mut st.new_set_name)
-                            .hint_text("Set name")
-                            .desired_width(f32::INFINITY),
-                    );
-                    ui.horizontal_wrapped(|ui| {
-                        egui::ComboBox::from_id_salt("wp_size")
-                            .selected_text(if st.new_set_size >= 200 {
-                                "All".to_string()
-                            } else {
-                                format!("{} puzzles", st.new_set_size)
-                            })
-                            .show_ui(ui, |ui| {
-                                for n in [5usize, 10, 20, 50, 200] {
-                                    ui.selectable_value(
-                                        &mut st.new_set_size,
-                                        n,
-                                        if n == 200 { "All".to_string() } else { format!("{} puzzles", n) },
-                                    );
-                                }
-                            });
-                        egui::ComboBox::from_id_salt("wp_tag")
-                            .selected_text(if st.new_set_tag.is_empty() {
-                                "All motifs".to_string()
-                            } else {
-                                st.new_set_tag.replace('_', " ")
-                            })
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut st.new_set_tag, String::new(), "All motifs");
-                                for t in &st.tags {
-                                    ui.selectable_value(&mut st.new_set_tag, t.clone(), t.replace('_', " "));
-                                }
-                            });
-                        egui::ComboBox::from_id_salt("wp_col")
-                            .selected_text(&st.new_set_color)
-                            .show_ui(ui, |ui| {
-                                for c in ["all", "white", "black"] {
-                                    ui.selectable_value(&mut st.new_set_color, c.to_string(), c);
-                                }
-                            });
-                        egui::ComboBox::from_id_salt("wp_gap")
-                            .selected_text(format!("Gap >= {:.0}%", st.new_set_min_gap))
-                            .show_ui(ui, |ui| {
-                                for g in [8.0_f64, 12.0, 18.0] {
-                                    ui.selectable_value(&mut st.new_set_min_gap, g, format!("Gap >= {:.0}%", g));
-                                }
-                            });
-                    });
-                    if ui.add(primary_button("Create Woodpecker Set")).clicked() {
-                        let tag_opt = if st.new_set_tag.is_empty() {
-                            None
-                        } else {
-                            Some(st.new_set_tag.as_str())
-                        };
-                        let col_opt = if st.new_set_color == "all" {
-                            None
-                        } else {
-                            Some(st.new_set_color.as_str())
-                        };
-                        let matching = store
-                            .list_drills(None, false, tag_opt, col_opt, Some(st.new_set_min_gap), st.new_set_size)
-                            .unwrap_or_default();
-                        let ids: Vec<i64> = matching.iter().map(|d| d.id).collect();
-                        if ids.is_empty() {
-                            st.drill_banner = Some((-1, "No drills matched those filters.".to_string()));
-                        } else if let Ok(cyc) = store.create_woodpecker_cycle(
-                            &st.new_set_name,
-                            &ids,
-                            1,
-                            tag_opt,
-                            col_opt,
-                            Some(st.new_set_min_gap),
-                        ) {
-                            st.cycle_drills = store.get_woodpecker_drills(&cyc).unwrap_or_default();
-                            st.active_cycle = Some(cyc);
-                            st.reload_cycles(store);
                         }
                     }
-                });
-
-                if let (Some(ref cyc), Some(ref d)) = (st.active_cycle.clone(), active_drill.clone()) {
-                    if cyc.status == "active" {
-                        ui.add_space(6.0);
-                        subtle_card_frame().show(ui, |ui| {
-                            ui.label(
-                                RichText::new(format!("{} - Cycle {}", cyc.name, cyc.cycle_number))
-                                    .strong(),
-                            );
-                            ui.label(
-                                RichText::new(format!(
-                                    "Puzzle {} / {}  |  {} ok / {} miss",
-                                    cyc.current_index + 1,
-                                    cyc.drill_ids.len(),
-                                    cyc.solved_count,
-                                    cyc.failed_count
-                                ))
-                                .monospace()
-                                .color(TEXT_SECONDARY)
-                                .size(11.5),
-                            );
-                            if let Some((kind, ref text)) = st.drill_banner {
-                                let col = match kind {
-                                    1 => GREEN,
-                                    -1 => ACCENT_RED,
-                                    _ => TEXT_PRIMARY,
-                                };
-                                ui.label(RichText::new(text).color(col));
-                            }
-                            ui.horizontal(|ui| {
-                                if ui.button("Hint").clicked() {
-                                    st.show_hint = true;
-                                }
-                                if ui.button("Skip / Reveal").clicked() {
-                                    st.drill_failed_once = true;
-                                    st.show_hint = true;
-                                    st.drill_solved = true;
-                                    st.drill_banner = Some((
-                                        -1,
-                                        format!(
-                                            "Solution: {}",
-                                            d.best_san.as_deref().unwrap_or(&d.solution_uci)
-                                        ),
-                                    ));
-                                    st.record_attempt(store, false);
-                                }
-                            });
-                        });
-                    }
                 }
-
-                if !st.groups.is_empty() {
-                    ui.add_space(6.0);
-                    subtle_card_frame().show(ui, |ui| {
-                        ui.label(RichText::new("CYCLE PROGRESSION").color(TEXT_MUTED).size(10.5).strong());
-                        for g in &st.groups {
-                            ui.label(RichText::new(&g.name).strong());
-                            render_woodpecker_chart(ui, g);
-                            egui::Grid::new(("wp_tbl", &g.name))
-                                .num_columns(5)
-                                .spacing([12.0, 2.0])
-                                .show(ui, |ui| {
-                                    for h in ["Cycle", "Acc", "Time", "Sec/P", "Speedup"] {
-                                        ui.label(RichText::new(h).color(TEXT_MUTED).size(10.5));
-                                    }
-                                    ui.end_row();
-                                    for r in &g.cycles {
-                                        ui.label(RichText::new(format!("#{}", r.cycle_number)).monospace());
-                                        ui.label(RichText::new(format!("{:.0}%", r.accuracy_pct)).monospace());
-                                        ui.label(RichText::new(format_duration_ms(r.total_elapsed_ms)).monospace());
-                                        ui.label(RichText::new(format!("{:.1}s", r.sec_per_puzzle)).monospace());
-                                        let sp = if r.speedup_pct > 0.0 {
-                                            format!("+{:.0}%", r.speedup_pct)
-                                        } else {
-                                            "-".to_string()
-                                        };
-                                        ui.label(
-                                            RichText::new(sp)
-                                                .monospace()
-                                                .color(if r.speedup_pct > 0.0 { GREEN } else { TEXT_MUTED }),
-                                        );
-                                        ui.end_row();
-                                    }
-                                });
-                        }
-                    });
-                }
-
-                ui.add_space(6.0);
-                subtle_card_frame().show(ui, |ui| {
-                    ui.label(RichText::new("MANAGE CYCLES").color(TEXT_MUTED).size(10.5).strong());
-                    if st.cycles.is_empty() {
-                        ui.label(RichText::new("Create a set to train repeat-cycle pattern speed.").color(TEXT_MUTED));
-                    } else {
-                        for c in st.cycles.clone() {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(format!(
-                                    "{} (C{}) | {} | {}/{} | {}",
-                                    c.name,
-                                    c.cycle_number,
-                                    c.status,
-                                    c.solved_count,
-                                    c.drill_ids.len(),
-                                    format_duration_ms(c.total_elapsed_ms)
-                                ));
-                                if c.status == "active" {
-                                    if ui.small_button("Resume").clicked() {
-                                        st.cycle_drills = store.get_woodpecker_drills(&c).unwrap_or_default();
-                                        st.active_cycle = Some(c.clone());
-                                    }
-                                } else if ui.small_button("Next Cycle").clicked() {
-                                    if let Ok(Some(next_c)) = store.start_next_woodpecker_cycle(c.id) {
-                                        st.cycle_drills = store.get_woodpecker_drills(&next_c).unwrap_or_default();
-                                        st.active_cycle = Some(next_c);
-                                        st.reload_cycles(store);
-                                    }
-                                }
-                                if ui.small_button("x").clicked() {
-                                    let _ = store.delete_woodpecker_cycle(c.id);
-                                    if st.active_cycle.as_ref().map(|a| a.id) == Some(c.id) {
-                                        st.active_cycle = None;
-                                        st.cycle_drills.clear();
-                                    }
-                                    st.reload_cycles(store);
-                                }
-                            });
-                        }
-                    }
-                });
             }
         });
-    });
 }

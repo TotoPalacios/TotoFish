@@ -202,12 +202,12 @@ fn build_puzzles() -> Vec<TacticsPuzzle> {
         TacticsPuzzle {
             id: s("tac_force_03"),
             motif: TacticMotif::ForcingSequence,
-            title: s("Attraction & Knight Fork"),
+            title: s("In-Between Check & Fork"),
             rating: 1620,
             fen: s("2r3k1/5ppp/4b3/3N4/8/8/5PPP/2R3K1 w - - 0 1"),
-            solution_pv: vec![s("c1c8"), s("e6c8"), s("d5e7")],
-            prompt: s("White to move. Lure the bishop onto a decisive fork square."),
-            explanation: s("Rxc8+ forces ...Bxc8, pulling the bishop onto a royal fork square for Ne7+."),
+            solution_pv: vec![s("d5e7"), s("g8f8"), s("e7c8")],
+            prompt: s("White to move. Keep the tension and strike with check before capturing."),
+            explanation: s("Ne7+ forks king and rook; after ...Kf8, Nxc8 wins a full rook because ...Bxc8 runs into Rxc8+."),
         },
         TacticsPuzzle {
             id: s("tac_force_04"),

@@ -59,16 +59,24 @@ pub fn render_diagnostics_view(
             let prev_tc = st.time_class_filter.clone();
 
             ui.label(RichText::new("Player:").color(TEXT_SECONDARY));
-            let p_label = if st.player_filter.is_empty() {
-                "All players"
-            } else {
+            let p_label = if !st.player_filter.is_empty() {
                 st.player_filter.as_str()
+            } else if let Some(first) = st.data.as_ref().and_then(|d| d.players.first()) {
+                first.name.as_str()
+            } else {
+                "No games yet"
             };
+            let has_players = st
+                .data
+                .as_ref()
+                .map(|d| !d.players.is_empty())
+                .unwrap_or(false);
             egui::ComboBox::from_id_salt("diag_player")
                 .selected_text(p_label)
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut st.player_filter, String::new(), "All players");
-                    if let Some(ref d) = st.data {
+                    if !has_players {
+                        ui.label(RichText::new("No games imported yet.").color(TEXT_MUTED));
+                    } else if let Some(ref d) = st.data {
                         for p in &d.players {
                             ui.selectable_value(
                                 &mut st.player_filter,
@@ -292,6 +300,7 @@ pub fn render_diagnostics_view(
         ui.add_space(8.0);
         // phase accuracy
         subtle_card_frame().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
             ui.label(RichText::new("PHASE ACCURACY").color(TEXT_MUTED).size(10.5).strong());
             egui::Grid::new("diag_phase_grid").num_columns(3).spacing([28.0, 4.0]).show(ui, |ui| {
                 ui.label(RichText::new("Phase").color(TEXT_MUTED));
@@ -320,6 +329,7 @@ pub fn render_diagnostics_view(
         ui.add_space(8.0);
         // opening eval bleed table
         subtle_card_frame().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
             ui.label(RichText::new("OPENING EVAL BLEED").color(TEXT_MUTED).size(10.5).strong());
             if data.opening_bleed.is_empty() {
                 ui.label(RichText::new("No reviewed openings yet.").color(TEXT_MUTED));
@@ -363,6 +373,7 @@ pub fn render_diagnostics_view(
         if !data.time_trouble.worst_moves.is_empty() {
             ui.add_space(6.0);
             subtle_card_frame().show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
                 ui.label(RichText::new("WORST TIME-TROUBLE MOVES (< 60s)").color(TEXT_MUTED).size(10.5).strong());
                 for m in &data.time_trouble.worst_moves {
                     let meta = grade_meta(&m.classification);
@@ -383,6 +394,7 @@ pub fn render_diagnostics_view(
         ui.add_space(8.0);
         // blown wins
         subtle_card_frame().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
             ui.label(RichText::new("BLOWN WINNING POSITIONS (>= 80% WIN CHANCE)").color(TEXT_MUTED).size(10.5).strong());
             if data.blown_wins.is_empty() {
                 ui.label(RichText::new("No blown wins recorded for this filter.").color(TEXT_MUTED));
@@ -419,6 +431,7 @@ pub fn render_diagnostics_view(
         ui.add_space(8.0);
         // recurring tactical motifs
         subtle_card_frame().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
             ui.label(RichText::new("RECURRING TACTICAL THEMES").color(TEXT_MUTED).size(10.5).strong());
             if data.tactical_themes.is_empty() {
                 ui.label(RichText::new("No tactical motif data yet.").color(TEXT_MUTED));

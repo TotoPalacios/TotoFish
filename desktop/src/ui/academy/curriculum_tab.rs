@@ -502,6 +502,7 @@ pub fn render_curriculum_tab(
                 can_next: sess.can_next(),
                 show_autoplay: false,
                 is_playing: false,
+                autoplay_speed_label: None,
                 max_board_size: 1200.0,
             };
             let act = render_board_stage(ui, pieces, &props, &mut st.board);

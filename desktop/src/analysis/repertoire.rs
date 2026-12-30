@@ -28,6 +28,49 @@ pub fn add_repertoire_move(
     store.upsert_repertoire_node(rep_id, fen, &canon_uci, &san, &next_fen, comment.trim())
 }
 
+pub fn import_opening_entries(
+    store: &Store,
+    rep_id: i64,
+    entries: &[&crate::analysis::openings::OpeningEntry],
+) -> Result<usize> {
+    let mut dedup: HashMap<(String, String), (String, String, String, String, String)> =
+        HashMap::new();
+    let mut order: Vec<(String, String)> = Vec::new();
+
+    for entry in entries {
+        let moves = crate::analysis::openings::entry_moves_history(&entry.pgn);
+        let total = moves.len();
+        let mut fen_before = STARTING_FEN.to_string();
+        for (idx, (fen_after, uci, san)) in moves.into_iter().enumerate() {
+            let fk = normalize_fen_key(&fen_before);
+            let key = (fk, uci.clone());
+            let comment = if idx + 1 == total {
+                format!("{}: {}", entry.eco, entry.name)
+            } else {
+                String::new()
+            };
+            match dedup.get_mut(&key) {
+                Some(existing) => {
+                    if existing.4.is_empty() && !comment.is_empty() {
+                        existing.4 = comment;
+                    }
+                }
+                None => {
+                    order.push(key.clone());
+                    dedup.insert(key, (fen_before.clone(), uci, san, fen_after.clone(), comment));
+                }
+            }
+            fen_before = fen_after;
+        }
+    }
+
+    let items: Vec<(String, String, String, String, String)> = order
+        .into_iter()
+        .filter_map(|k| dedup.remove(&k))
+        .collect();
+    store.upsert_repertoire_nodes_batch(rep_id, &items)
+}
+
 struct ParsedRepMove {
     fen_before: String,
     move_uci: String,

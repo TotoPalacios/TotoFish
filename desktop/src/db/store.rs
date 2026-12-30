@@ -1527,6 +1527,51 @@ impl Store {
         Ok((saved, true))
     }
 
+    pub fn upsert_repertoire_nodes_batch(
+        &self,
+        repertoire_id: i64,
+        items: &[(String, String, String, String, String)],
+    ) -> Result<usize> {
+        if items.is_empty() {
+            return Ok(0);
+        }
+        let now = utc_now_iso();
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let mut added = 0usize;
+        for (fen, move_uci, move_san, next_fen, comment) in items {
+            let fk = normalize_fen_key(fen);
+            let existing: Option<(i64, String)> = tx
+                .query_row(
+                    "SELECT id, comment FROM repertoire_nodes WHERE repertoire_id = ? AND fen_key = ? AND move_uci = ?",
+                    params![repertoire_id, fk, move_uci],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if let Some((id, old_comment)) = existing {
+                if !comment.is_empty() && comment != &old_comment {
+                    tx.execute(
+                        "UPDATE repertoire_nodes SET comment = ? WHERE id = ?",
+                        params![comment, id],
+                    )?;
+                }
+            } else {
+                tx.execute(
+                    r#"
+                    INSERT INTO repertoire_nodes (
+                        repertoire_id, fen_key, fen, move_uci, move_san,
+                        next_fen, comment, due_at, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    "#,
+                    params![repertoire_id, fk, fen, move_uci, move_san, next_fen, comment, now, now],
+                )?;
+                added += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(added)
+    }
+
     pub fn list_repertoire_nodes(&self, rep_id: i64, fen_key: Option<&str>) -> Result<Vec<RepertoireNode>> {
         let conn = self.lock();
         let mut out = Vec::new();

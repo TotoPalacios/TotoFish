@@ -103,6 +103,7 @@ pub struct BoardProps<'a> {
     pub can_next: bool,
     pub show_autoplay: bool,
     pub is_playing: bool,
+    pub autoplay_speed_label: Option<&'a str>,
     pub max_board_size: f32,
 }
 
@@ -115,6 +116,7 @@ pub struct BoardActions {
     pub last: bool,
     pub flip: bool,
     pub toggle_play: bool,
+    pub cycle_speed: bool,
     pub exit_variation: bool,
 }
 
@@ -688,10 +690,13 @@ pub fn render_board_stage(
             if props.show_eval_bar {
                 ui.add_space(eval_w);
             }
-            let play_w = if props.show_autoplay { 68.0 } else { 0.0 };
-            let btn_count = if props.show_autoplay { 6 } else { 5 };
+            let show_speed = props.show_autoplay && props.autoplay_speed_label.is_some();
+            let play_w = if props.show_autoplay { 64.0 } else { 0.0 };
+            let speed_w = if show_speed { 40.0 } else { 0.0 };
+            let btn_count = 5 + usize::from(props.show_autoplay) + usize::from(show_speed);
             let spacing = ui.spacing().item_spacing.x;
-            let controls_w = 34.0 * 4.0 + 50.0 + play_w + spacing * (btn_count as f32 - 1.0);
+            let controls_w =
+                34.0 * 4.0 + 50.0 + play_w + speed_w + spacing * (btn_count as f32 - 1.0);
             let center_pad = ((board_size - controls_w) * 0.5).max(0.0);
 
             ui.allocate_ui_with_layout(
@@ -716,28 +721,21 @@ pub fn render_board_stage(
                         actions.prev = true;
                     }
                     if props.show_autoplay {
-                        let (lbl, btn) = if props.is_playing {
-                            (
-                                "Pause",
-                                egui::Button::new(
-                                    egui::RichText::new("Pause").color(TEXT_PRIMARY).strong(),
-                                )
-                                .fill(Color32::from_rgba_unmultiplied(0xE2, 0x21, 0x1C, 68))
-                                .stroke(Stroke::new(1.0, ACCENT_RED))
-                                .min_size(Vec2::new(64.0, 26.0)),
+                        let btn = if props.is_playing {
+                            egui::Button::new(
+                                egui::RichText::new("Pause").color(TEXT_PRIMARY).strong(),
                             )
+                            .fill(Color32::from_rgba_unmultiplied(0xE2, 0x21, 0x1C, 68))
+                            .stroke(Stroke::new(1.0, ACCENT_RED))
+                            .min_size(Vec2::new(64.0, 26.0))
                         } else {
-                            (
-                                "Play",
-                                egui::Button::new("Play").min_size(Vec2::new(64.0, 26.0)),
-                            )
+                            egui::Button::new("Play").min_size(Vec2::new(64.0, 26.0))
                         };
                         let tip = if props.is_playing {
                             "Pause auto-play (Space)"
                         } else {
                             "Auto-play moves (Space)"
                         };
-                        let _ = lbl;
                         if ui
                             .add_enabled(props.can_next || props.can_prev, btn)
                             .on_hover_text(tip)
@@ -766,6 +764,17 @@ pub fn render_board_stage(
                         .clicked()
                     {
                         actions.flip = true;
+                    }
+                    if show_speed {
+                        if let Some(spd) = props.autoplay_speed_label {
+                            if ui
+                                .add(egui::Button::new(spd).min_size(Vec2::new(40.0, 26.0)))
+                                .on_hover_text("Cycle auto-play speed (0.5x / 1x / 2x)")
+                                .clicked()
+                            {
+                                actions.cycle_speed = true;
+                            }
+                        }
                     }
 
                     if props.is_exploring {

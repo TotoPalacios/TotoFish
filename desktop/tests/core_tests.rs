@@ -7,9 +7,12 @@ use totofish_desktop::analysis::drills::{
     compute_sm2, extract_drills_from_review, summarize_woodpecker_groups,
 };
 use totofish_desktop::analysis::explainer::explain_move;
-use totofish_desktop::analysis::openings::OpeningBook;
+use totofish_desktop::analysis::openings::{
+    entry_moves_history, opening_catalog, opening_families, OpeningBook,
+};
 use totofish_desktop::analysis::repertoire::{
-    add_repertoire_move, compute_repertoire_srs, export_repertoire_pgn, import_repertoire_pgn,
+    add_repertoire_move, compute_repertoire_srs, export_repertoire_pgn, import_opening_entries,
+    import_repertoire_pgn,
 };
 use totofish_desktop::analysis::reviewer::{
     deep_review_key_moments, export_annotated_pgn, review_game, summarize_moves,
@@ -496,4 +499,44 @@ fn test_live_stockfish_ultra_review_cache_deep_dive_and_sparring() {
         .unwrap();
     assert!(spar.uci.is_some());
     svc.close();
+}
+
+#[test]
+fn test_opening_catalog_and_batch_import() {
+    let catalog = opening_catalog();
+    assert!(
+        catalog.len() >= 3500,
+        "expected >= 3500 embedded openings, got {}",
+        catalog.len()
+    );
+    for vol in ['A', 'B', 'C', 'D', 'E'] {
+        assert!(
+            catalog.iter().any(|e| e.volume == vol),
+            "missing ECO volume {}",
+            vol
+        );
+    }
+
+    let families = opening_families();
+    assert!(!families.is_empty());
+    let caro: Vec<_> = catalog
+        .iter()
+        .filter(|e| e.family == "Caro-Kann Defense")
+        .take(5)
+        .collect();
+    assert_eq!(caro.len(), 5);
+
+    let hist = entry_moves_history(&caro[0].pgn);
+    assert!(!hist.is_empty(), "expected at least 1 parsed ply");
+    assert!(!hist[0].1.is_empty() && !hist[0].2.is_empty(), "expected uci and san on played ply");
+
+    let store = Store::open_in_memory().unwrap();
+    let rep = store
+        .create_repertoire("Caro Batch", "black", totofish_desktop::config::STARTING_FEN)
+        .unwrap();
+    let added1 = import_opening_entries(&store, rep.id, &caro).unwrap();
+    assert!(added1 > 0, "expected newly imported nodes");
+
+    let added2 = import_opening_entries(&store, rep.id, &caro).unwrap();
+    assert_eq!(added2, 0, "re-importing identical lines should merge cleanly");
 }

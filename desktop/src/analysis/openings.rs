@@ -124,3 +124,119 @@ pub fn detect_opening(moves: &[BaseMove]) -> OpeningMatch {
 pub fn lookup_opening_by_fen(fen: &str) -> Option<OpeningInfo> {
     OpeningBook::default_book().lookup_by_fen(fen)
 }
+
+#[derive(Debug, Clone)]
+pub struct OpeningEntry {
+    pub eco: String,
+    pub name: String,
+    pub family: String,
+    pub volume: char,
+    pub pgn: String,
+    pub ply_count: usize,
+}
+
+fn parse_entry_moves(movetext: &str) -> Vec<(String, String, String)> {
+    let mut board = Chess::default();
+    let mut out = Vec::new();
+    for raw in movetext.split_whitespace() {
+        let tok = raw.trim();
+        if tok.is_empty() || tok.ends_with('.') || tok == "*" {
+            continue;
+        }
+        let clean = tok
+            .rsplit_once('.')
+            .map(|(_, rest)| rest)
+            .unwrap_or(tok);
+        if clean.is_empty() || clean.chars().all(|c| c.is_ascii_digit() || c == '.') {
+            continue;
+        }
+        let Ok(san_plus) = clean.parse::<SanPlus>() else {
+            break;
+        };
+        let Ok(mv) = san_plus.san.to_move(&board) else {
+            break;
+        };
+        let san = crate::chess_util::move_to_san(&board, mv);
+        let uci = mv.to_uci(shakmaty::CastlingMode::Standard).to_string();
+        board.play_unchecked(mv);
+        let fen_after = crate::chess_util::pos_to_fen(&board);
+        out.push((fen_after, uci, san));
+    }
+    out
+}
+
+fn count_movetext_plies(movetext: &str) -> usize {
+    movetext
+        .split_whitespace()
+        .filter(|raw| {
+            let tok = raw.trim();
+            if tok.is_empty() || tok.ends_with('.') || tok == "*" {
+                return false;
+            }
+            let clean = tok
+                .rsplit_once('.')
+                .map(|(_, rest)| rest)
+                .unwrap_or(tok);
+            !clean.is_empty() && !clean.chars().all(|c| c.is_ascii_digit() || c == '.')
+        })
+        .count()
+}
+
+pub fn opening_catalog() -> &'static [OpeningEntry] {
+    static CATALOG: OnceLock<Vec<OpeningEntry>> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        let mut entries = Vec::with_capacity(4096);
+        for tsv in [TSV_A, TSV_B, TSV_C, TSV_D, TSV_E] {
+            for (line_idx, line) in tsv.lines().enumerate() {
+                if line_idx == 0 {
+                    continue;
+                }
+                let mut cols = line.split('\t');
+                let eco = cols.next().unwrap_or("").trim();
+                let name = cols.next().unwrap_or("").trim();
+                let pgn = cols.next().unwrap_or("").trim();
+                if eco.is_empty() || name.is_empty() || pgn.is_empty() {
+                    continue;
+                }
+                let family = name
+                    .split_once(':')
+                    .map(|(f, _)| f.trim())
+                    .unwrap_or(name)
+                    .to_string();
+                let volume = eco
+                    .chars()
+                    .next()
+                    .map(|c| c.to_ascii_uppercase())
+                    .unwrap_or('A');
+                let ply_count = count_movetext_plies(pgn);
+                entries.push(OpeningEntry {
+                    eco: eco.to_string(),
+                    name: name.to_string(),
+                    family,
+                    volume,
+                    pgn: pgn.to_string(),
+                    ply_count,
+                });
+            }
+        }
+        entries.sort_by(|a, b| a.eco.cmp(&b.eco).then_with(|| a.name.cmp(&b.name)));
+        entries
+    })
+}
+
+pub fn opening_families() -> &'static [(String, usize)] {
+    static FAMILIES: OnceLock<Vec<(String, usize)>> = OnceLock::new();
+    FAMILIES.get_or_init(|| {
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for entry in opening_catalog() {
+            *counts.entry(entry.family.clone()).or_insert(0) += 1;
+        }
+        let mut list: Vec<(String, usize)> = counts.into_iter().collect();
+        list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        list
+    })
+}
+
+pub fn entry_moves_history(pgn: &str) -> Vec<(String, String, String)> {
+    parse_entry_moves(pgn)
+}
