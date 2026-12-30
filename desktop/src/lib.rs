@@ -1,3 +1,4 @@
+pub mod academy;
 pub mod analysis;
 pub mod audio;
 pub mod chess_util;

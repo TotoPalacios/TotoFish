@@ -7,6 +7,10 @@ use anyhow::{Context, Result};
 use chrono::{NaiveDate, SecondsFormat, TimeDelta, Utc};
 use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExtension, Row};
 
+use crate::academy::models::{
+    EndgameProgress, LessonProgress, MasterGameProgress, OpeningSrsState, TacticsPuzzleStat,
+    TimedDrillRun,
+};
 use crate::chess_util::normalize_fen_key;
 use crate::models::{
     ActivityDay, ActivitySummary, CachedEvalEntry, DrillCandidate, DrillItem, EngineLine,
@@ -211,6 +215,63 @@ CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value_json TEXT NOT NULL,
     updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS academy_lesson_progress (
+    lesson_id TEXT PRIMARY KEY,
+    completed_steps INTEGER NOT NULL DEFAULT 0,
+    total_steps INTEGER NOT NULL DEFAULT 0,
+    completed INTEGER NOT NULL DEFAULT 0,
+    best_accuracy REAL NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS academy_opening_srs (
+    course_id TEXT NOT NULL,
+    node_key TEXT NOT NULL,
+    reps INTEGER NOT NULL DEFAULT 0,
+    interval_days REAL NOT NULL DEFAULT 0,
+    ease_factor REAL NOT NULL DEFAULT 2.5,
+    lapses INTEGER NOT NULL DEFAULT 0,
+    due_at TEXT,
+    last_reviewed_at TEXT,
+    PRIMARY KEY (course_id, node_key)
+);
+
+CREATE TABLE IF NOT EXISTS academy_master_progress (
+    game_id TEXT PRIMARY KEY,
+    best_score INTEGER NOT NULL DEFAULT 0,
+    max_score INTEGER NOT NULL DEFAULT 0,
+    checkpoints_done INTEGER NOT NULL DEFAULT 0,
+    completed INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS academy_endgame_progress (
+    drill_id TEXT PRIMARY KEY,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    solved INTEGER NOT NULL DEFAULT 0,
+    best_moves INTEGER,
+    last_result TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS academy_tactics_stats (
+    puzzle_id TEXT PRIMARY KEY,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    solved INTEGER NOT NULL DEFAULT 0,
+    best_ms INTEGER,
+    last_attempt_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS academy_timed_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    motif TEXT NOT NULL,
+    duration_sec INTEGER NOT NULL,
+    solved INTEGER NOT NULL,
+    failed INTEGER NOT NULL,
+    rating_after INTEGER NOT NULL,
+    created_at TEXT NOT NULL
 );
 "#;
 
@@ -1627,6 +1688,404 @@ impl Store {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    pub fn list_lesson_progress(&self) -> Result<HashMap<String, LessonProgress>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT lesson_id, completed_steps, total_steps, completed, best_accuracy, updated_at FROM academy_lesson_progress",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(LessonProgress {
+                lesson_id: r.get(0)?,
+                completed_steps: r.get::<_, i64>(1)? as usize,
+                total_steps: r.get::<_, i64>(2)? as usize,
+                completed: r.get::<_, i64>(3)? != 0,
+                best_accuracy: r.get(4)?,
+                updated_at: r.get(5)?,
+            })
+        })?;
+        let mut out = HashMap::new();
+        for item in rows {
+            let p = item?;
+            out.insert(p.lesson_id.clone(), p);
+        }
+        Ok(out)
+    }
+
+    pub fn upsert_lesson_progress(&self, p: &LessonProgress) -> Result<()> {
+        let now = utc_now_iso();
+        let conn = self.lock();
+        conn.execute(
+            r#"
+            INSERT INTO academy_lesson_progress (
+                lesson_id, completed_steps, total_steps, completed, best_accuracy, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(lesson_id) DO UPDATE SET
+                completed_steps = MAX(completed_steps, excluded.completed_steps),
+                total_steps = excluded.total_steps,
+                completed = MAX(completed, excluded.completed),
+                best_accuracy = MAX(best_accuracy, excluded.best_accuracy),
+                updated_at = excluded.updated_at
+            "#,
+            params![
+                p.lesson_id,
+                p.completed_steps as i64,
+                p.total_steps as i64,
+                if p.completed { 1i64 } else { 0i64 },
+                p.best_accuracy,
+                now
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_opening_srs(&self, course_id: &str) -> Result<HashMap<String, OpeningSrsState>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT course_id, node_key, reps, interval_days, ease_factor, lapses, due_at, last_reviewed_at FROM academy_opening_srs WHERE course_id = ?",
+        )?;
+        let rows = stmt.query_map(params![course_id], |r| {
+            Ok(OpeningSrsState {
+                course_id: r.get(0)?,
+                node_key: r.get(1)?,
+                reps: r.get(2)?,
+                interval_days: r.get(3)?,
+                ease_factor: r.get(4)?,
+                lapses: r.get(5)?,
+                due_at: r.get(6)?,
+                last_reviewed_at: r.get(7)?,
+            })
+        })?;
+        let mut out = HashMap::new();
+        for item in rows {
+            let s = item?;
+            out.insert(s.node_key.clone(), s);
+        }
+        Ok(out)
+    }
+
+    pub fn upsert_opening_srs(&self, s: &OpeningSrsState) -> Result<()> {
+        let now = utc_now_iso();
+        let conn = self.lock();
+        conn.execute(
+            r#"
+            INSERT INTO academy_opening_srs (
+                course_id, node_key, reps, interval_days, ease_factor, lapses, due_at, last_reviewed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(course_id, node_key) DO UPDATE SET
+                reps = excluded.reps,
+                interval_days = excluded.interval_days,
+                ease_factor = excluded.ease_factor,
+                lapses = excluded.lapses,
+                due_at = excluded.due_at,
+                last_reviewed_at = excluded.last_reviewed_at
+            "#,
+            params![
+                s.course_id,
+                s.node_key,
+                s.reps,
+                s.interval_days,
+                s.ease_factor,
+                s.lapses,
+                s.due_at,
+                s.last_reviewed_at.as_deref().unwrap_or(&now)
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn count_all_due_opening_srs(&self, course_keys: &[(String, Vec<String>)]) -> Result<usize> {
+        let now = utc_now_iso();
+        let mut due_total = 0usize;
+        for (cid, keys) in course_keys {
+            let map = self.list_opening_srs(cid)?;
+            for k in keys {
+                match map.get(k) {
+                    None => due_total += 1,
+                    Some(st) => {
+                        let is_due = st
+                            .due_at
+                            .as_deref()
+                            .map(|d| d <= now.as_str())
+                            .unwrap_or(true);
+                        if is_due {
+                            due_total += 1;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(due_total)
+    }
+
+    pub fn list_master_progress(&self) -> Result<HashMap<String, MasterGameProgress>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT game_id, best_score, max_score, checkpoints_done, completed, updated_at FROM academy_master_progress",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(MasterGameProgress {
+                game_id: r.get(0)?,
+                best_score: r.get::<_, i64>(1)? as u32,
+                max_score: r.get::<_, i64>(2)? as u32,
+                checkpoints_done: r.get::<_, i64>(3)? as usize,
+                completed: r.get::<_, i64>(4)? != 0,
+                updated_at: r.get(5)?,
+            })
+        })?;
+        let mut out = HashMap::new();
+        for item in rows {
+            let p = item?;
+            out.insert(p.game_id.clone(), p);
+        }
+        Ok(out)
+    }
+
+    pub fn upsert_master_progress(&self, p: &MasterGameProgress) -> Result<()> {
+        let now = utc_now_iso();
+        let conn = self.lock();
+        conn.execute(
+            r#"
+            INSERT INTO academy_master_progress (
+                game_id, best_score, max_score, checkpoints_done, completed, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(game_id) DO UPDATE SET
+                best_score = MAX(best_score, excluded.best_score),
+                max_score = excluded.max_score,
+                checkpoints_done = MAX(checkpoints_done, excluded.checkpoints_done),
+                completed = MAX(completed, excluded.completed),
+                updated_at = excluded.updated_at
+            "#,
+            params![
+                p.game_id,
+                p.best_score as i64,
+                p.max_score as i64,
+                p.checkpoints_done as i64,
+                if p.completed { 1i64 } else { 0i64 },
+                now
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_endgame_progress(&self) -> Result<HashMap<String, EndgameProgress>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT drill_id, attempts, solved, best_moves, last_result, updated_at FROM academy_endgame_progress",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(EndgameProgress {
+                drill_id: r.get(0)?,
+                attempts: r.get::<_, i64>(1)? as usize,
+                solved: r.get::<_, i64>(2)? as usize,
+                best_moves: r.get(3)?,
+                last_result: r.get(4)?,
+                updated_at: r.get(5)?,
+            })
+        })?;
+        let mut out = HashMap::new();
+        for item in rows {
+            let p = item?;
+            out.insert(p.drill_id.clone(), p);
+        }
+        Ok(out)
+    }
+
+    pub fn record_endgame_result(
+        &self,
+        drill_id: &str,
+        solved: bool,
+        moves: i32,
+        last_result: &str,
+    ) -> Result<EndgameProgress> {
+        let now = utc_now_iso();
+        let conn = self.lock();
+        let existing: Option<(i64, i64, Option<i32>)> = conn
+            .query_row(
+                "SELECT attempts, solved, best_moves FROM academy_endgame_progress WHERE drill_id = ?",
+                params![drill_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let (attempts, solved_cnt, best_moves) = match existing {
+            Some((a, s, bm)) => {
+                let next_bm = if solved {
+                    Some(match bm {
+                        Some(prev) => prev.min(moves),
+                        None => moves,
+                    })
+                } else {
+                    bm
+                };
+                (a + 1, s + if solved { 1 } else { 0 }, next_bm)
+            }
+            None => (1, if solved { 1 } else { 0 }, if solved { Some(moves) } else { None }),
+        };
+        conn.execute(
+            r#"
+            INSERT INTO academy_endgame_progress (drill_id, attempts, solved, best_moves, last_result, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(drill_id) DO UPDATE SET
+                attempts = excluded.attempts,
+                solved = excluded.solved,
+                best_moves = excluded.best_moves,
+                last_result = excluded.last_result,
+                updated_at = excluded.updated_at
+            "#,
+            params![drill_id, attempts, solved_cnt, best_moves, last_result, now],
+        )?;
+        Ok(EndgameProgress {
+            drill_id: drill_id.to_string(),
+            attempts: attempts as usize,
+            solved: solved_cnt as usize,
+            best_moves,
+            last_result: last_result.to_string(),
+            updated_at: now,
+        })
+    }
+
+    pub fn list_tactics_stats(&self) -> Result<HashMap<String, TacticsPuzzleStat>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT puzzle_id, attempts, solved, best_ms, last_attempt_at FROM academy_tactics_stats",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(TacticsPuzzleStat {
+                puzzle_id: r.get(0)?,
+                attempts: r.get::<_, i64>(1)? as usize,
+                solved: r.get::<_, i64>(2)? as usize,
+                best_ms: r.get::<_, Option<i64>>(3)?.map(|v| v as u64),
+                last_attempt_at: r.get(4)?,
+            })
+        })?;
+        let mut out = HashMap::new();
+        for item in rows {
+            let s = item?;
+            out.insert(s.puzzle_id.clone(), s);
+        }
+        Ok(out)
+    }
+
+    pub fn record_tactics_attempt(
+        &self,
+        puzzle_id: &str,
+        solved: bool,
+        elapsed_ms: u64,
+    ) -> Result<TacticsPuzzleStat> {
+        let now = utc_now_iso();
+        let conn = self.lock();
+        let existing: Option<(i64, i64, Option<i64>)> = conn
+            .query_row(
+                "SELECT attempts, solved, best_ms FROM academy_tactics_stats WHERE puzzle_id = ?",
+                params![puzzle_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let (attempts, solved_cnt, best_ms) = match existing {
+            Some((a, s, bm)) => {
+                let next_bm = if solved {
+                    Some(match bm {
+                        Some(prev) => prev.min(elapsed_ms as i64),
+                        None => elapsed_ms as i64,
+                    })
+                } else {
+                    bm
+                };
+                (a + 1, s + if solved { 1 } else { 0 }, next_bm)
+            }
+            None => (
+                1,
+                if solved { 1 } else { 0 },
+                if solved { Some(elapsed_ms as i64) } else { None },
+            ),
+        };
+        conn.execute(
+            r#"
+            INSERT INTO academy_tactics_stats (puzzle_id, attempts, solved, best_ms, last_attempt_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(puzzle_id) DO UPDATE SET
+                attempts = excluded.attempts,
+                solved = excluded.solved,
+                best_ms = excluded.best_ms,
+                last_attempt_at = excluded.last_attempt_at
+            "#,
+            params![puzzle_id, attempts, solved_cnt, best_ms, now],
+        )?;
+        Ok(TacticsPuzzleStat {
+            puzzle_id: puzzle_id.to_string(),
+            attempts: attempts as usize,
+            solved: solved_cnt as usize,
+            best_ms: best_ms.map(|v| v as u64),
+            last_attempt_at: now,
+        })
+    }
+
+    pub fn get_academy_tactics_rating(&self) -> Result<i32> {
+        let map = self.get_settings()?;
+        Ok(map
+            .get("academy_tactics_rating")
+            .and_then(|v| v.as_i64())
+            .map(|v| v as i32)
+            .unwrap_or(1200))
+    }
+
+    pub fn set_academy_tactics_rating(&self, rating: i32) -> Result<()> {
+        let mut updates = HashMap::new();
+        updates.insert(
+            "academy_tactics_rating".to_string(),
+            serde_json::json!(rating.clamp(600, 2600)),
+        );
+        self.update_settings(&updates)
+    }
+
+    pub fn save_timed_drill_run(
+        &self,
+        motif: &str,
+        duration_sec: u32,
+        solved: usize,
+        failed: usize,
+        rating_after: i32,
+    ) -> Result<TimedDrillRun> {
+        let now = utc_now_iso();
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO academy_timed_runs (motif, duration_sec, solved, failed, rating_after, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            params![motif, duration_sec as i64, solved as i64, failed as i64, rating_after, now],
+        )?;
+        let id = conn.last_insert_rowid();
+        Ok(TimedDrillRun {
+            id,
+            motif: motif.to_string(),
+            duration_sec,
+            solved,
+            failed,
+            rating_after,
+            created_at: now,
+        })
+    }
+
+    pub fn list_timed_drill_runs(&self, limit: usize) -> Result<Vec<TimedDrillRun>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, motif, duration_sec, solved, failed, rating_after, created_at FROM academy_timed_runs ORDER BY id DESC LIMIT ?",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |r| {
+            Ok(TimedDrillRun {
+                id: r.get(0)?,
+                motif: r.get(1)?,
+                duration_sec: r.get::<_, i64>(2)? as u32,
+                solved: r.get::<_, i64>(3)? as usize,
+                failed: r.get::<_, i64>(4)? as usize,
+                rating_after: r.get(5)?,
+                created_at: r.get(6)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for item in rows {
+            out.push(item?);
+        }
+        Ok(out)
     }
 }
 

@@ -7,12 +7,14 @@ use eframe::egui;
 use serde::{Deserialize, Serialize};
 use shakmaty::{CastlingMode, Color, Position, Square};
 
+use crate::academy::guess_move::{curated_master_games, score_candidate_move};
+use crate::academy::models::CandidateScore;
 use crate::analysis::diagnostics::compute_diagnostics;
 use crate::analysis::llm::{narrate_move, test_llm_connection};
 use crate::analysis::reviewer::{deep_review_key_moments, review_game};
 use crate::audio::AudioPlayer;
 use crate::chess_util::{
-    find_legal_move, move_to_san, parse_fen, pos_to_fen, split_uci, uci_to_move,
+    find_legal_move, move_to_san, parse_fen, pos_to_fen, split_uci, uci_to_move, uci_to_san,
 };
 use crate::config::{AppPaths, EngineSettings, ReviewMode, STARTING_FEN};
 use crate::db::store::Store;
@@ -25,6 +27,7 @@ use crate::models::{
     BaseMove, BatchReviewStatus, DeepDiveSnapshot, EngineStatus, GameRecord, GameReview,
     ReviewProgress, SparringMoveResult,
 };
+use crate::ui::academy::{render_academy_view, AcademyHotkey, AcademyViewState};
 use crate::ui::board::{
     blue_arrow_color, green_arrow_color, render_board_stage, BoardArrow, BoardInteraction,
     BoardProps, PlayerStrip,
@@ -49,6 +52,7 @@ use crate::ui::theme::{
 enum AppView {
     #[default]
     Analyze,
+    Academy,
     Repertoire,
     Diagnostics,
     Drills,
@@ -109,6 +113,18 @@ enum AppEvent {
     },
     BatchStatus(BatchReviewStatus),
     SparringReply(Result<SparringMoveResult, String>),
+    AcademyGuessScored {
+        game_id: String,
+        score: CandidateScore,
+    },
+    AcademyEndgameReply {
+        drill_id: String,
+        result: Result<SparringMoveResult, String>,
+    },
+    AcademyHintReady {
+        context_key: String,
+        result: Result<(String, String), String>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -170,6 +186,7 @@ pub struct TotoFishApp {
     batch_cancel: Option<Arc<AtomicBool>>,
 
     review_panel: ReviewPanelState,
+    academy_state: AcademyViewState,
     repertoire_state: RepertoireViewState,
     diagnostics_state: DiagnosticsViewState,
     drills_state: DrillsViewState,
@@ -249,6 +266,7 @@ impl TotoFishApp {
             batch_status: BatchReviewStatus::default(),
             batch_cancel: None,
             review_panel: ReviewPanelState::default(),
+            academy_state: AcademyViewState::default(),
             repertoire_state: RepertoireViewState::default(),
             diagnostics_state: DiagnosticsViewState::default(),
         };
@@ -935,6 +953,20 @@ impl TotoFishApp {
                     self.drills_state.apply_sparring_reply(res, &self.audio);
                     let _ = ctx;
                 }
+                AppEvent::AcademyGuessScored { game_id, score } => {
+                    self.academy_state
+                        .apply_guess_score(&self.store, &game_id, score);
+                }
+                AppEvent::AcademyEndgameReply { drill_id, result } => {
+                    self.academy_state
+                        .apply_endgame_reply(&self.store, &self.audio, &drill_id, result);
+                }
+                AppEvent::AcademyHintReady {
+                    context_key,
+                    result,
+                } => {
+                    self.academy_state.apply_hint_ready(&context_key, result);
+                }
             }
         }
     }
@@ -948,6 +980,7 @@ impl TotoFishApp {
         let mut press_home = false;
         let mut press_end = false;
         let mut press_f = false;
+        let mut press_h = false;
         let mut press_esc = false;
         let mut rating: Option<u8> = None;
 
@@ -957,6 +990,7 @@ impl TotoFishApp {
             press_home = i.key_pressed(egui::Key::Home);
             press_end = i.key_pressed(egui::Key::End);
             press_f = i.key_pressed(egui::Key::F);
+            press_h = i.key_pressed(egui::Key::H);
             press_esc = i.key_pressed(egui::Key::Escape);
             if i.key_pressed(egui::Key::Num1) {
                 rating = Some(1);
@@ -987,6 +1021,31 @@ impl TotoFishApp {
         if let Some(r) = rating {
             if self.active_view == AppView::Repertoire {
                 self.repertoire_state.handle_rating_hotkey(&self.store, r);
+            } else if self.active_view == AppView::Academy {
+                self.academy_state
+                    .handle_hotkey(&self.store, AcademyHotkey::Rate(r));
+            }
+        }
+
+        if self.active_view == AppView::Academy {
+            if press_left {
+                self.academy_state
+                    .handle_hotkey(&self.store, AcademyHotkey::Left);
+            } else if press_right {
+                self.academy_state
+                    .handle_hotkey(&self.store, AcademyHotkey::Right);
+            } else if press_home {
+                self.academy_state
+                    .handle_hotkey(&self.store, AcademyHotkey::Home);
+            } else if press_end {
+                self.academy_state
+                    .handle_hotkey(&self.store, AcademyHotkey::End);
+            } else if press_f {
+                self.academy_state
+                    .handle_hotkey(&self.store, AcademyHotkey::Flip);
+            } else if press_h {
+                self.academy_state
+                    .handle_hotkey(&self.store, AcademyHotkey::Hint);
             }
         }
 
@@ -1049,6 +1108,7 @@ impl TotoFishApp {
 
                     for (view, label) in [
                         (AppView::Analyze, "Analyze"),
+                        (AppView::Academy, "Academy"),
                         (AppView::Repertoire, "Repertoire"),
                         (AppView::Diagnostics, "Diagnostics"),
                         (AppView::Drills, "Drills"),
@@ -1064,6 +1124,9 @@ impl TotoFishApp {
                             .clicked()
                         {
                             self.active_view = view;
+                            if view == AppView::Academy {
+                                self.academy_state.refresh_all(&self.store);
+                            }
                             if view == AppView::Diagnostics && self.diagnostics_state.dirty {
                                 self.refresh_diagnostics();
                             }
@@ -1416,6 +1479,7 @@ impl TotoFishApp {
                     orientation: self.orientation,
                     theme: self.settings.board_theme,
                     last_move: active_last,
+                    highlights: &[],
                     arrows: &arrows,
                     eval_cp,
                     eval_mate,
@@ -1727,6 +1791,100 @@ impl eframe::App for TotoFishApp {
             .frame(egui::Frame::new().fill(BG_BASE).inner_margin(egui::Margin::same(0)))
             .show(ui, |ui| match self.active_view {
                 AppView::Analyze => self.render_analyze_view(ui, &ctx),
+                AppView::Academy => {
+                    let act = render_academy_view(
+                        ui,
+                        &ctx,
+                        &self.store,
+                        &self.pieces,
+                        &self.audio,
+                        self.settings.board_theme,
+                        self.engine_status.available,
+                        &mut self.academy_state,
+                    );
+                    if let Some((game_id, ply, played_uci, played_san, fen_before, fen_after)) =
+                        act.evaluate_guess_candidate
+                    {
+                        let engine = self.engine.clone();
+                        let tx = self.tx.clone();
+                        let ctx_c = ctx.clone();
+                        std::thread::spawn(move || {
+                            let before = engine.analyze_position(&fen_before, 14, 1, None).ok();
+                            let after = engine.analyze_position(&fen_after, 14, 1, None).ok();
+                            let b_top = before.as_ref().and_then(|v| v.first());
+                            let a_top = after.as_ref().and_then(|v| v.first());
+                            let best_uci = b_top.and_then(|l| l.pv.first().map(String::as_str));
+                            if let Some(game) = curated_master_games().iter().find(|g| g.id == game_id) {
+                                if let Some(cp) = game.checkpoints.iter().find(|c| c.ply == ply) {
+                                    let sc = score_candidate_move(
+                                        cp,
+                                        &played_uci,
+                                        &played_san,
+                                        b_top.and_then(|l| l.cp),
+                                        b_top.and_then(|l| l.mate),
+                                        a_top.and_then(|l| l.cp),
+                                        a_top.and_then(|l| l.mate),
+                                        best_uci,
+                                    );
+                                    let _ = tx.send(AppEvent::AcademyGuessScored {
+                                        game_id,
+                                        score: sc,
+                                    });
+                                    ctx_c.request_repaint();
+                                }
+                            }
+                        });
+                    }
+                    if let Some((drill_id, fen, elo, full)) = act.request_endgame_engine_move {
+                        let engine = self.engine.clone();
+                        let tx = self.tx.clone();
+                        let ctx_c = ctx.clone();
+                        std::thread::spawn(move || {
+                            let res = engine
+                                .play_sparring_move(&fen, elo, full, 350, None)
+                                .map_err(|e| e.to_string());
+                            let _ = tx.send(AppEvent::AcademyEndgameReply {
+                                drill_id,
+                                result: res,
+                            });
+                            ctx_c.request_repaint();
+                        });
+                    }
+                    if let Some((context_key, fen)) = act.request_academy_hint {
+                        let engine = self.engine.clone();
+                        let tx = self.tx.clone();
+                        let ctx_c = ctx.clone();
+                        std::thread::spawn(move || {
+                            let res = engine
+                                .analyze_position(&fen, 14, 1, None)
+                                .map_err(|e| e.to_string())
+                                .and_then(|lines| {
+                                    let uci = lines
+                                        .first()
+                                        .and_then(|l| l.pv.first())
+                                        .cloned()
+                                        .ok_or_else(|| "No hint move returned".to_string())?;
+                                    let san = uci_to_san(&fen, &uci).unwrap_or_else(|| uci.clone());
+                                    Ok((uci, san))
+                                });
+                            let _ = tx.send(AppEvent::AcademyHintReady {
+                                context_key,
+                                result: res,
+                            });
+                            ctx_c.request_repaint();
+                        });
+                    }
+                    if let Some(fen) = act.open_deep_dive_fen {
+                        self.standalone_fen = Some(fen.clone());
+                        self.selected_game = None;
+                        self.active_review = None;
+                        self.base_moves.clear();
+                        self.variation = None;
+                        self.review_panel.active_tab = AnalysisTab::Deep;
+                        self.active_view = AppView::Analyze;
+                        self.start_deep_dive(&ctx, &fen);
+                    }
+                }
                 AppView::Repertoire => {
                     egui::Frame::new().inner_margin(egui::Margin::same(12)).show(ui, |ui| {
                         render_repertoire_view(

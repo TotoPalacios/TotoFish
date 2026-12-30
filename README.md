@@ -103,18 +103,21 @@ TotoFish/
 │   │   ├── openings/                   # Embedded Lichess CC0 ECO tables (a.tsv through e.tsv)
 │   │   └── pieces/                     # Embedded SVG piece set rasterized via resvg
 │   ├── src/
+│   │   ├── academy/                    # Chess Academy core (curriculum, openings SRS, master studies, endgame lab, tactics)
 │   │   ├── analysis/                   # Scoring, openings, explainer, LLM, reviewer, explorer, repertoire, drills, diagnostics
-│   │   ├── db/store.rs                 # Shared 11-table SQLite schema compatible with backend/
+│   │   ├── db/store.rs                 # Shared 11-table SQLite schema + 6 additive academy_* tables
 │   │   ├── engine/                     # Stockfish auto-downloader/verifier and warm multi-worker UCI pool
 │   │   ├── importers/                  # PGN parser (%clk + think-time), Chess.com PubAPI, Lichess NDJSON
-│   │   ├── ui/                         # eframe shell, painted board, EvalBar, charts, modals, and 4 views
+│   │   ├── ui/                         # eframe shell, painted board, EvalBar, charts, modals, 5 views (incl. Academy)
 │   │   ├── audio.rs                    # Pure-Rust WAV sound synthesizer (no ALSA dev dep)
 │   │   ├── chess_util.rs               # shakmaty helpers, legal moves, SAN/PV, formatting
 │   │   ├── config.rs                   # OS data dirs, EngineSettings, ReviewMode presets, BoardTheme
 │   │   ├── lib.rs                      # Library crate exposing core and UI modules
 │   │   ├── main.rs                     # Native desktop binary entrypoint
 │   │   └── models.rs                   # Serde models matching SQLite and review payloads
-│   ├── tests/core_tests.rs             # Offline unit, SQLite compat, and live Stockfish tests
+│   ├── tests/
+│   │   ├── academy_tests.rs            # Academy legality, SQLite roundtrip, session, and Stockfish puzzle checks
+│   │   └── core_tests.rs               # Offline unit, SQLite compat, and live Stockfish tests
 │   └── Cargo.toml
 │
 ├── scripts/
@@ -283,7 +286,15 @@ npm run dev
 
 ## Native Rust Desktop App (`desktop/`)
 
-A standalone native desktop binary built with `eframe` / `egui` (`glow` + `persistence`) lives under `desktop/`. It embeds the ECO opening tables and SVG chess pieces, reuses the exact same 11-table SQLite database (`totofish.db`), and has no WebView, Electron, or Tauri dependency.
+A standalone native desktop binary built with `eframe` / `egui` (`glow` + `persistence`) lives under `desktop/`. It embeds the ECO opening tables and SVG chess pieces, reuses the exact same 11-table SQLite database (`totofish.db`) plus 6 additive `academy_*` tables, and has no WebView, Electron, or Tauri dependency.
+
+The desktop app also includes the built-in **Academy** tab with five local training modules:
+
+- **Structured Curriculum:** Four-tier learning path (12 lessons covering opening principles, strategic core, pawn structures, and tournament mastery) with board walkthroughs and guided exercises.
+- **Spaced-Repetition Opening Trainer:** Five built-in repertoires plus custom PGN import, pairing a Study Mode (strategic idea per move) with an SRS Drill Mode (`1`-`4` recall hotkeys).
+- **Middlegame Master Game Trainer:** Six annotated classic-style games oriented to the winning side, scoring candidate moves against the study move and background Stockfish evaluations.
+- **Endgame Lab:** Eighteen drills across six categories (king and pawn, rook endgames, minor pieces, opposite-colored bishops, queen vs pawn, and fortresses) played live against local Stockfish over UCI.
+- **Tactics & Calculation Trainer:** Twenty-four Stockfish-verified multi-ply puzzles across six motifs with a rated Standard mode and repeatable Timed Drill runs.
 
 Build and run from the repository root:
 

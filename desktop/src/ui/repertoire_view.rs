@@ -444,6 +444,7 @@ pub fn render_repertoire_view(
             orientation,
             theme: board_theme,
             last_move: display_last,
+            highlights: &[],
             arrows: &arrows,
             eval_cp: None,
             eval_mate: None,

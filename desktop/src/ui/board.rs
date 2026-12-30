@@ -89,6 +89,7 @@ pub struct BoardProps<'a> {
     pub orientation: Color,
     pub theme: BoardTheme,
     pub last_move: Option<(Square, Square)>,
+    pub highlights: &'a [(Square, Color32)],
     pub arrows: &'a [BoardArrow],
     pub eval_cp: Option<i32>,
     pub eval_mate: Option<i32>,
@@ -499,6 +500,12 @@ pub fn render_board_stage(
                     };
                     painter.rect_filled(sq_rect, CornerRadius::ZERO, bg);
 
+                    for &(hsq, hcol) in props.highlights {
+                        if hsq == sq {
+                            painter.rect_filled(sq_rect, CornerRadius::ZERO, hcol);
+                        }
+                    }
+
                     if state.selected == Some(sq) {
                         painter.rect_filled(sq_rect, CornerRadius::ZERO, colors.selected);
                     }
@@ -743,4 +750,17 @@ pub fn blue_arrow_color() -> Color32 {
 
 pub fn red_arrow_color() -> Color32 {
     Color32::from_rgba_unmultiplied(ACCENT_RED.r(), ACCENT_RED.g(), ACCENT_RED.b(), 190)
+}
+
+pub fn amber_arrow_color() -> Color32 {
+    Color32::from_rgba_unmultiplied(0xF5, 0x9E, 0x0B, 195)
+}
+
+pub fn square_highlight_color(style: &str) -> Color32 {
+    match style {
+        "green" => Color32::from_rgba_unmultiplied(GREEN.r(), GREEN.g(), GREEN.b(), 90),
+        "blue" => Color32::from_rgba_unmultiplied(INFO_BLUE.r(), INFO_BLUE.g(), INFO_BLUE.b(), 90),
+        "amber" => Color32::from_rgba_unmultiplied(0xF5, 0x9E, 0x0B, 90),
+        _ => Color32::from_rgba_unmultiplied(ACCENT_RED.r(), ACCENT_RED.g(), ACCENT_RED.b(), 92),
+    }
 }
