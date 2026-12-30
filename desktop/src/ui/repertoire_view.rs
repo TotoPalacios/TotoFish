@@ -349,49 +349,60 @@ impl RepertoireViewState {
     }
 }
 
-fn favorite_star_button(ui: &mut Ui, is_fav: bool) -> egui::Response {
-    let size = egui::vec2(18.0, 18.0);
-    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
-    let center = rect.center();
-    let r_out = 6.8_f32;
-    let r_in = 3.0_f32;
+fn favorite_star_button(
+    ui: &mut Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    is_fav: bool,
+) -> egui::Response {
+    ui.push_id(id, |ui| {
+        let size = egui::vec2(22.0, 22.0);
+        let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+        let center = rect.center();
+        let r_out = 7.0_f32;
+        let r_in = 3.1_f32;
 
-    let mut outer = [egui::Pos2::ZERO; 5];
-    let mut inner = [egui::Pos2::ZERO; 5];
-    for i in 0..5 {
-        let a_out = -std::f32::consts::FRAC_PI_2 + (i as f32) * std::f32::consts::TAU / 5.0;
-        let a_in = a_out + std::f32::consts::PI / 5.0;
-        outer[i] = center + egui::vec2(a_out.cos() * r_out, a_out.sin() * r_out);
-        inner[i] = center + egui::vec2(a_in.cos() * r_in, a_in.sin() * r_in);
-    }
+        let mut outer = [egui::Pos2::ZERO; 5];
+        let mut inner = [egui::Pos2::ZERO; 5];
+        for i in 0..5 {
+            let a_out = -std::f32::consts::FRAC_PI_2 + (i as f32) * std::f32::consts::TAU / 5.0;
+            let a_in = a_out + std::f32::consts::PI / 5.0;
+            outer[i] = center + egui::vec2(a_out.cos() * r_out, a_out.sin() * r_out);
+            inner[i] = center + egui::vec2(a_in.cos() * r_in, a_in.sin() * r_in);
+        }
 
-    let painter = ui.painter();
-    let gold = egui::Color32::from_rgb(0xF5, 0xB8, 0x2E);
-    if is_fav {
-        for i in 0..5 {
-            let prev_in = inner[(i + 4) % 5];
-            let quad = vec![center, prev_in, outer[i], inner[i]];
-            painter.add(egui::Shape::convex_polygon(quad, gold, Stroke::NONE));
+        let painter = ui.painter();
+        let gold = egui::Color32::from_rgb(0xF5, 0xB8, 0x2E);
+        if resp.hovered() {
+            painter.circle_filled(
+                center,
+                9.5,
+                egui::Color32::from_rgba_unmultiplied(0xF5, 0xB8, 0x2E, 32),
+            );
         }
-    } else {
-        let mut pts = Vec::with_capacity(10);
-        for i in 0..5 {
-            pts.push(outer[i]);
-            pts.push(inner[i]);
-        }
-        let stroke_col = if resp.hovered() {
-            TEXT_PRIMARY
+        if is_fav {
+            for i in 0..5 {
+                let prev_in = inner[(i + 4) % 5];
+                let quad = vec![center, prev_in, outer[i], inner[i]];
+                painter.add(egui::Shape::convex_polygon(quad, gold, Stroke::NONE));
+            }
         } else {
-            TEXT_MUTED
-        };
-        painter.add(egui::Shape::closed_line(pts, Stroke::new(1.3, stroke_col)));
-    }
+            let mut pts = Vec::with_capacity(10);
+            for i in 0..5 {
+                pts.push(outer[i]);
+                pts.push(inner[i]);
+            }
+            let stroke_col = if resp.hovered() { gold } else { TEXT_MUTED };
+            painter.add(egui::Shape::closed_line(pts, Stroke::new(1.3, stroke_col)));
+        }
 
-    resp.on_hover_text(if is_fav {
-        "Remove from Favorites"
-    } else {
-        "Add to Favorites"
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(if is_fav {
+                "Remove from Favorites"
+            } else {
+                "Add to Favorites"
+            })
     })
+    .inner
 }
 
 pub fn render_repertoire_view(
@@ -887,22 +898,29 @@ pub fn render_repertoire_view(
                                             .strong()
                                             .size(12.5),
                                     );
-                                    if favorite_star_button(ui, is_fav).clicked() {
+                                    let star_resp =
+                                        favorite_star_button(ui, ("preview_star", sel_idx), is_fav);
+                                    let lbl_resp = ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new(if is_fav {
+                                                    "Favorited"
+                                                } else {
+                                                    "Favorite"
+                                                })
+                                                .color(if is_fav {
+                                                    egui::Color32::from_rgb(0xF5, 0xB8, 0x2E)
+                                                } else {
+                                                    TEXT_MUTED
+                                                })
+                                                .size(10.5),
+                                            )
+                                            .frame(false),
+                                        )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    if star_resp.clicked() || lbl_resp.clicked() {
                                         toggle_fav_pgn = Some(entry.pgn.clone());
                                     }
-                                    ui.label(
-                                        RichText::new(if is_fav {
-                                            "Favorited"
-                                        } else {
-                                            "Favorite"
-                                        })
-                                        .color(if is_fav {
-                                            egui::Color32::from_rgb(0xF5, 0xB8, 0x2E)
-                                        } else {
-                                            TEXT_MUTED
-                                        })
-                                        .size(10.5),
-                                    );
                                 });
                                 ui.label(
                                     RichText::new(&entry.pgn)
@@ -1094,7 +1112,7 @@ pub fn render_repertoire_view(
                     let mut clicked_entry: Option<usize> = None;
                     egui::ScrollArea::vertical()
                         .id_salt("opening_lib_rows")
-                        .show_rows(ui, 24.0, rows.len(), |ui, range| {
+                        .show_rows(ui, 26.0, rows.len(), |ui, range| {
                             for row_i in range {
                                 match rows[row_i] {
                                     LibRow::Header(title, count, accent) => {
@@ -1145,63 +1163,113 @@ pub fn render_repertoire_view(
                                         } else {
                                             egui::Color32::TRANSPARENT
                                         };
-                                        let mut star_clicked = false;
-                                        let resp = egui::Frame::new()
-                                            .fill(bg)
-                                            .stroke(Stroke::new(
-                                                if selected { 1.0 } else { 0.0 },
-                                                if selected { ACCENT_RED } else { BORDER_SUBTLE },
-                                            ))
-                                            .corner_radius(CornerRadius::same(4))
-                                            .inner_margin(egui::Margin::symmetric(6, 2))
-                                            .show(ui, |ui| {
-                                                ui.set_min_width(ui.available_width());
-                                                ui.horizontal(|ui| {
-                                                    if favorite_star_button(ui, is_fav).clicked() {
-                                                        star_clicked = true;
-                                                        toggle_fav_pgn = Some(entry.pgn.clone());
-                                                    }
-                                                    ui.label(
-                                                        RichText::new(&entry.eco)
-                                                            .monospace()
-                                                            .color(INFO_BLUE)
-                                                            .size(11.0),
-                                                    );
-                                                    let btn = ui.add(
-                                                        egui::Button::new(
-                                                            RichText::new(&entry.name)
-                                                                .color(TEXT_PRIMARY)
-                                                                .size(11.5),
+                                        ui.push_id(("lib_entry_row", row_i, cat_idx), |ui| {
+                                            egui::Frame::new()
+                                                .fill(bg)
+                                                .stroke(Stroke::new(
+                                                    if selected { 1.0 } else { 0.0 },
+                                                    if selected { ACCENT_RED } else { BORDER_SUBTLE },
+                                                ))
+                                                .corner_radius(CornerRadius::same(4))
+                                                .inner_margin(egui::Margin::symmetric(6, 2))
+                                                .show(ui, |ui| {
+                                                    ui.set_min_width(ui.available_width());
+                                                    ui.horizontal(|ui| {
+                                                        if favorite_star_button(
+                                                            ui,
+                                                            ("row_star", row_i, cat_idx),
+                                                            is_fav,
                                                         )
-                                                        .frame(false)
-                                                        .truncate(),
-                                                    );
-                                                    if btn.clicked() {
-                                                        clicked_entry = Some(cat_idx);
-                                                    }
-                                                    ui.with_layout(
-                                                        egui::Layout::right_to_left(
-                                                            egui::Align::Center,
-                                                        ),
-                                                        |ui| {
-                                                            ui.label(
-                                                                RichText::new(format!(
-                                                                    "{}p",
-                                                                    entry.ply_count
-                                                                ))
-                                                                .monospace()
-                                                                .color(TEXT_MUTED)
-                                                                .size(10.5),
+                                                        .clicked()
+                                                        {
+                                                            toggle_fav_pgn =
+                                                                Some(entry.pgn.clone());
+                                                        }
+                                                        let (row_rect, row_resp) = ui
+                                                            .allocate_exact_size(
+                                                                egui::vec2(
+                                                                    ui.available_width().max(40.0),
+                                                                    22.0,
+                                                                ),
+                                                                egui::Sense::click(),
                                                             );
-                                                        },
-                                                    );
+                                                        let row_resp = row_resp.on_hover_cursor(
+                                                            egui::CursorIcon::PointingHand,
+                                                        );
+                                                        ui.scope_builder(
+                                                            egui::UiBuilder::new()
+                                                                .max_rect(row_rect),
+                                                            |ui| {
+                                                                ui.horizontal_centered(|ui| {
+                                                                    ui.add(
+                                                                        egui::Label::new(
+                                                                            RichText::new(
+                                                                                &entry.eco,
+                                                                            )
+                                                                            .monospace()
+                                                                            .color(INFO_BLUE)
+                                                                            .size(11.0),
+                                                                        )
+                                                                        .selectable(false),
+                                                                    );
+                                                                    let ply_reserve = 34.0;
+                                                                    let name_w = (ui
+                                                                        .available_width()
+                                                                        - ply_reserve)
+                                                                        .max(40.0);
+                                                                    ui.allocate_ui_with_layout(
+                                                                        egui::vec2(name_w, 20.0),
+                                                                        egui::Layout::left_to_right(
+                                                                            egui::Align::Center,
+                                                                        ),
+                                                                        |ui| {
+                                                                            ui.add(
+                                                                                egui::Label::new(
+                                                                                    RichText::new(
+                                                                                        &entry.name,
+                                                                                    )
+                                                                                    .color(
+                                                                                        TEXT_PRIMARY,
+                                                                                    )
+                                                                                    .size(11.5),
+                                                                                )
+                                                                                .truncate()
+                                                                                .selectable(false),
+                                                                            );
+                                                                        },
+                                                                    );
+                                                                    ui.with_layout(
+                                                                        egui::Layout::right_to_left(
+                                                                            egui::Align::Center,
+                                                                        ),
+                                                                        |ui| {
+                                                                            ui.add(
+                                                                                egui::Label::new(
+                                                                                    RichText::new(
+                                                                                        format!(
+                                                                                            "{}p",
+                                                                                            entry.ply_count
+                                                                                        ),
+                                                                                    )
+                                                                                    .monospace()
+                                                                                    .color(
+                                                                                        TEXT_MUTED,
+                                                                                    )
+                                                                                    .size(10.5),
+                                                                                )
+                                                                                .selectable(false),
+                                                                            );
+                                                                        },
+                                                                    );
+                                                                });
+                                                            },
+                                                        );
+                                                        if row_resp.clicked() {
+                                                            clicked_entry = Some(cat_idx);
+                                                        }
+                                                    });
                                                 });
-                                            });
-                                        if !star_clicked
-                                            && resp.response.interact(egui::Sense::click()).clicked()
-                                        {
-                                            clicked_entry = Some(cat_idx);
-                                        }
+                                        });
                                     }
                                 }
                             }
