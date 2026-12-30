@@ -443,7 +443,9 @@ fn render_sparring(
             is_exploring: false,
             can_prev: !st.spar_history.is_empty() && !st.spar_thinking,
             can_next: false,
-            max_board_size: 560.0,
+            show_autoplay: false,
+            is_playing: false,
+            max_board_size: 1200.0,
         };
         let b_act = render_board_stage(&mut cols[0], pieces, &props, &mut st.spar_board);
         if b_act.flip {
@@ -724,7 +726,9 @@ fn render_puzzle_workspace(
             is_exploring: false,
             can_prev: st.sub_tab == DrillsSubTab::Srs && st.srs_index > 0,
             can_next: st.sub_tab == DrillsSubTab::Srs && st.srs_index + 1 < st.drills.len(),
-            max_board_size: 560.0,
+            show_autoplay: false,
+            is_playing: false,
+            max_board_size: 1200.0,
         };
         let b_act = render_board_stage(&mut cols[0], pieces, &props, &mut st.drill_board);
         if b_act.first && st.sub_tab == DrillsSubTab::Srs {

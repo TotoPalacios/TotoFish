@@ -500,7 +500,9 @@ pub fn render_curriculum_tab(
                 is_exploring: false,
                 can_prev: sess.can_prev(),
                 can_next: sess.can_next(),
-                max_board_size: 640.0,
+                show_autoplay: false,
+                is_playing: false,
+                max_board_size: 1200.0,
             };
             let act = render_board_stage(ui, pieces, &props, &mut st.board);
             if act.first {

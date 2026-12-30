@@ -477,7 +477,9 @@ pub fn render_repertoire_view(
             is_exploring: false,
             can_prev: st.mode == RepMode::Build && st.hist_idx > 0,
             can_next: st.mode == RepMode::Build && st.hist_idx + 1 < st.history.len(),
-            max_board_size: 560.0,
+            show_autoplay: false,
+            is_playing: false,
+            max_board_size: 1200.0,
         };
         let b_actions = render_board_stage(&mut cols[0], pieces, &props, &mut st.board);
         if b_actions.first {

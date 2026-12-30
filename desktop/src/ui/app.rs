@@ -159,6 +159,8 @@ pub struct TotoFishApp {
     variation: Option<VariationState>,
     standalone_fen: Option<String>,
     analyze_board: BoardInteraction,
+    autoplay: bool,
+    autoplay_next_at: Option<Instant>,
 
     review_mode: ReviewMode,
     review_depth: u32,
@@ -248,6 +250,8 @@ impl TotoFishApp {
             variation: None,
             standalone_fen: None,
             analyze_board: BoardInteraction::default(),
+            autoplay: false,
+            autoplay_next_at: None,
             is_reviewing: false,
             review_progress: None,
             review_error: None,
@@ -378,6 +382,7 @@ impl TotoFishApp {
             self.selected_game = Some(game);
             self.variation = None;
             self.standalone_fen = None;
+            self.stop_autoplay();
             self.review_error = None;
             self.analyze_board.clear_annotations();
             self.review_panel.explorer.invalidate();
@@ -981,6 +986,7 @@ impl TotoFishApp {
         let mut press_end = false;
         let mut press_f = false;
         let mut press_h = false;
+        let mut press_space = false;
         let mut press_esc = false;
         let mut rating: Option<u8> = None;
 
@@ -991,6 +997,7 @@ impl TotoFishApp {
             press_end = i.key_pressed(egui::Key::End);
             press_f = i.key_pressed(egui::Key::F);
             press_h = i.key_pressed(egui::Key::H);
+            press_space = i.key_pressed(egui::Key::Space);
             press_esc = i.key_pressed(egui::Key::Escape);
             if i.key_pressed(egui::Key::Num1) {
                 rating = Some(1);
@@ -1014,6 +1021,10 @@ impl TotoFishApp {
             }
             if self.variation.is_some() {
                 self.variation = None;
+                return;
+            }
+            if self.autoplay {
+                self.stop_autoplay();
                 return;
             }
         }
@@ -1050,17 +1061,75 @@ impl TotoFishApp {
         }
 
         if self.active_view == AppView::Analyze {
-            if press_left && self.current_ply > 0 {
+            if press_space {
+                self.toggle_autoplay(ctx);
+            } else if press_left && self.current_ply > 0 {
+                self.stop_autoplay();
                 self.step_ply(self.current_ply - 1, true);
             } else if press_right && self.current_ply < self.total_plies() {
+                self.stop_autoplay();
                 self.step_ply(self.current_ply + 1, true);
             } else if press_home {
+                self.stop_autoplay();
                 self.step_ply(0, false);
             } else if press_end {
+                self.stop_autoplay();
                 self.step_ply(self.total_plies(), false);
             } else if press_f {
                 self.orientation = !self.orientation;
             }
+        }
+    }
+
+    fn stop_autoplay(&mut self) {
+        self.autoplay = false;
+        self.autoplay_next_at = None;
+    }
+
+    fn toggle_autoplay(&mut self, ctx: &egui::Context) {
+        if self.autoplay {
+            self.stop_autoplay();
+            return;
+        }
+        let total = self.total_plies();
+        if total == 0 {
+            return;
+        }
+        self.variation = None;
+        if self.current_ply >= total {
+            self.step_ply(0, false);
+        }
+        self.autoplay = true;
+        self.autoplay_next_at = Some(Instant::now() + Duration::from_millis(650));
+        ctx.request_repaint_after(Duration::from_millis(650));
+    }
+
+    fn tick_autoplay(&mut self, ctx: &egui::Context) {
+        if !self.autoplay {
+            return;
+        }
+        if self.active_view != AppView::Analyze || self.variation.is_some() {
+            self.stop_autoplay();
+            return;
+        }
+        let total = self.total_plies();
+        if self.current_ply >= total {
+            self.stop_autoplay();
+            return;
+        }
+        let now = Instant::now();
+        let due = self.autoplay_next_at.unwrap_or(now);
+        if now >= due {
+            self.step_ply(self.current_ply + 1, true);
+            if self.current_ply >= total {
+                self.stop_autoplay();
+            } else {
+                let interval = Duration::from_millis(800);
+                self.autoplay_next_at = Some(now + interval);
+                ctx.request_repaint_after(interval);
+            }
+        } else {
+            ctx.request_repaint_after(due.saturating_duration_since(now));
         }
     }
 
@@ -1370,11 +1439,15 @@ impl TotoFishApp {
             .map(|g| g.black_player.clone())
             .unwrap_or_else(|| "Black".to_string());
 
-        egui::Panel::right("analysis_panel")
+        let avail_after_left = ui.available_size();
+        let target_board_w = (avail_after_left.y - 124.0).clamp(360.0, 1200.0) + 64.0;
+        let right_default = (avail_after_left.x - target_board_w).clamp(380.0, 860.0);
+
+        egui::Panel::right("analysis_panel_v2")
             .resizable(true)
-            .default_size(400.0)
-            .min_size(320.0)
-            .max_size(620.0)
+            .default_size(right_default)
+            .min_size(340.0)
+            .max_size(960.0)
             .frame(
                 egui::Frame::new()
                     .fill(BG_SURFACE)
@@ -1427,15 +1500,19 @@ impl TotoFishApp {
                     self.start_deep_review(ctx);
                 }
                 if let Some(p) = act.select_ply {
+                    self.stop_autoplay();
                     self.step_ply(p, true);
                 }
                 if let Some((base_fen, pv)) = act.explore_line {
+                    self.stop_autoplay();
                     self.explore_pv_line(&base_fen, &pv);
                 }
                 if let Some((gid, ply)) = act.open_game_move {
+                    self.stop_autoplay();
                     self.open_game(gid, ply);
                 }
                 if let Some(uci) = act.play_explorer_uci {
+                    self.stop_autoplay();
                     self.play_variation_uci(&uci);
                 }
                 if let Some(d) = act.set_deep_depth {
@@ -1463,13 +1540,14 @@ impl TotoFishApp {
                     self.start_narration(ctx, ply);
                 }
                 if let Some((fen, label, color)) = act.spar_here {
+                    self.stop_autoplay();
                     self.drills_state.apply_sparring_seed(SparringSeed { fen, label, color });
                     self.active_view = AppView::Drills;
                 }
             });
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG_BASE).inner_margin(egui::Margin::same(14)))
+            .frame(egui::Frame::new().fill(BG_BASE).inner_margin(egui::Margin::same(10)))
             .show(ui, |ui| {
                 let badge_ref = grade_badge.as_ref().map(|(sq, cls)| (*sq, cls.as_str()));
                 let can_next = self.current_ply < self.total_plies();
@@ -1503,16 +1581,25 @@ impl TotoFishApp {
                     is_exploring,
                     can_prev: self.current_ply > 0,
                     can_next,
-                    max_board_size: 680.0,
+                    show_autoplay: true,
+                    is_playing: self.autoplay,
+                    max_board_size: 1200.0,
                 };
                 let b_act = render_board_stage(ui, &self.pieces, &props, &mut self.analyze_board);
+                if b_act.toggle_play {
+                    self.toggle_autoplay(ctx);
+                }
                 if b_act.first {
+                    self.stop_autoplay();
                     self.step_ply(0, false);
                 } else if b_act.prev && self.current_ply > 0 {
+                    self.stop_autoplay();
                     self.step_ply(self.current_ply - 1, true);
                 } else if b_act.next {
+                    self.stop_autoplay();
                     self.step_ply(self.current_ply + 1, true);
                 } else if b_act.last {
+                    self.stop_autoplay();
                     self.step_ply(self.total_plies(), false);
                 }
                 if b_act.flip {
@@ -1522,6 +1609,7 @@ impl TotoFishApp {
                     self.variation = None;
                 }
                 if let Some(pm) = b_act.user_move {
+                    self.stop_autoplay();
                     if let Ok(board) = parse_fen(&active_fen) {
                         if let Some(mv) = find_legal_move(&board, pm.from, pm.to, pm.promotion) {
                             let uci = mv.to_uci(CastlingMode::Standard).to_string();
@@ -1784,6 +1872,7 @@ impl eframe::App for TotoFishApp {
         self.drain_events(&ctx);
         self.handle_shortcuts(&ctx);
         self.tick_deep_auto_follow(&ctx);
+        self.tick_autoplay(&ctx);
 
         self.render_topbar(ui, &ctx);
 

@@ -101,6 +101,8 @@ pub struct BoardProps<'a> {
     pub is_exploring: bool,
     pub can_prev: bool,
     pub can_next: bool,
+    pub show_autoplay: bool,
+    pub is_playing: bool,
     pub max_board_size: f32,
 }
 
@@ -112,6 +114,7 @@ pub struct BoardActions {
     pub next: bool,
     pub last: bool,
     pub flip: bool,
+    pub toggle_play: bool,
     pub exit_variation: bool,
 }
 
@@ -310,12 +313,13 @@ pub fn render_board_stage(
     let eval_w = if props.show_eval_bar { 32.0 } else { 0.0 };
     let avail = ui.available_size();
     let board_size = (avail.x - eval_w - 8.0)
-        .min(avail.y - 108.0)
+        .min(avail.y - 96.0)
         .min(props.max_board_size)
         .max(240.0);
     let total_w = board_size + eval_w;
     let sq_size = board_size / 8.0;
     let colors = board_colors(props.theme);
+    let side_pad = ((avail.x - total_w) * 0.5).max(0.0);
 
     let (top_p, top_mat, bot_p, bot_mat) = if props.orientation == Color::White {
         (&props.black_player, b_lead, &props.white_player, w_lead)
@@ -323,13 +327,17 @@ pub fn render_board_stage(
         (&props.white_player, w_lead, &props.black_player, b_lead)
     };
 
-    ui.vertical(|ui| {
-        ui.horizontal(|ui| {
-            if props.show_eval_bar {
-                ui.add_space(eval_w);
-            }
-            render_player_strip(ui, board_size, top_p, top_mat);
-        });
+    ui.horizontal(|ui| {
+        if side_pad > 1.0 {
+            ui.add_space(side_pad);
+        }
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                if props.show_eval_bar {
+                    ui.add_space(eval_w);
+                }
+                render_player_strip(ui, board_size, top_p, top_mat);
+            });
 
         let mut board_rect = Rect::NOTHING;
         ui.horizontal(|ui| {
@@ -680,40 +688,80 @@ pub fn render_board_stage(
             if props.show_eval_bar {
                 ui.add_space(eval_w);
             }
+            let play_w = if props.show_autoplay { 68.0 } else { 0.0 };
+            let btn_count = if props.show_autoplay { 6 } else { 5 };
+            let spacing = ui.spacing().item_spacing.x;
+            let controls_w = 34.0 * 4.0 + 50.0 + play_w + spacing * (btn_count as f32 - 1.0);
+            let center_pad = ((board_size - controls_w) * 0.5).max(0.0);
+
             ui.allocate_ui_with_layout(
-                Vec2::new(total_w - eval_w, 28.0),
+                Vec2::new(board_size, 30.0),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
+                    if !props.is_exploring && center_pad > 1.0 {
+                        ui.add_space(center_pad);
+                    }
                     if ui
-                        .add_enabled(props.can_prev, egui::Button::new("|<").min_size(Vec2::new(32.0, 26.0)))
+                        .add_enabled(props.can_prev, egui::Button::new("|<").min_size(Vec2::new(34.0, 26.0)))
                         .on_hover_text("Start (Home)")
                         .clicked()
                     {
                         actions.first = true;
                     }
                     if ui
-                        .add_enabled(props.can_prev, egui::Button::new("<").min_size(Vec2::new(32.0, 26.0)))
+                        .add_enabled(props.can_prev, egui::Button::new("<").min_size(Vec2::new(34.0, 26.0)))
                         .on_hover_text("Previous (Left)")
                         .clicked()
                     {
                         actions.prev = true;
                     }
+                    if props.show_autoplay {
+                        let (lbl, btn) = if props.is_playing {
+                            (
+                                "Pause",
+                                egui::Button::new(
+                                    egui::RichText::new("Pause").color(TEXT_PRIMARY).strong(),
+                                )
+                                .fill(Color32::from_rgba_unmultiplied(0xE2, 0x21, 0x1C, 68))
+                                .stroke(Stroke::new(1.0, ACCENT_RED))
+                                .min_size(Vec2::new(64.0, 26.0)),
+                            )
+                        } else {
+                            (
+                                "Play",
+                                egui::Button::new("Play").min_size(Vec2::new(64.0, 26.0)),
+                            )
+                        };
+                        let tip = if props.is_playing {
+                            "Pause auto-play (Space)"
+                        } else {
+                            "Auto-play moves (Space)"
+                        };
+                        let _ = lbl;
+                        if ui
+                            .add_enabled(props.can_next || props.can_prev, btn)
+                            .on_hover_text(tip)
+                            .clicked()
+                        {
+                            actions.toggle_play = true;
+                        }
+                    }
                     if ui
-                        .add_enabled(props.can_next, egui::Button::new(">").min_size(Vec2::new(32.0, 26.0)))
+                        .add_enabled(props.can_next, egui::Button::new(">").min_size(Vec2::new(34.0, 26.0)))
                         .on_hover_text("Next (Right)")
                         .clicked()
                     {
                         actions.next = true;
                     }
                     if ui
-                        .add_enabled(props.can_next, egui::Button::new(">|").min_size(Vec2::new(32.0, 26.0)))
+                        .add_enabled(props.can_next, egui::Button::new(">|").min_size(Vec2::new(34.0, 26.0)))
                         .on_hover_text("End (End)")
                         .clicked()
                     {
                         actions.last = true;
                     }
                     if ui
-                        .add(egui::Button::new("Flip").min_size(Vec2::new(48.0, 26.0)))
+                        .add(egui::Button::new("Flip").min_size(Vec2::new(50.0, 26.0)))
                         .on_hover_text("Flip board (F)")
                         .clicked()
                     {
@@ -734,6 +782,7 @@ pub fn render_board_stage(
                     }
                 },
             );
+        });
         });
     });
 

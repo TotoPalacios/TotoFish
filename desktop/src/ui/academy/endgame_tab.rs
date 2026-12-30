@@ -512,7 +512,9 @@ pub fn render_endgame_tab(
                 is_exploring: false,
                 can_prev: false,
                 can_next: false,
-                max_board_size: 640.0,
+                show_autoplay: false,
+                is_playing: false,
+                max_board_size: 1200.0,
             };
             let act = render_board_stage(ui, pieces, &props, &mut st.board);
             if act.flip {
