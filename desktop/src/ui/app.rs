@@ -1473,6 +1473,41 @@ impl TotoFishApp {
 
     fn render_analyze_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let p = palette(ctx);
+        let sub_bg = if p.is_light {
+            p.bg_base
+        } else {
+            egui::Color32::from_rgb(0x06, 0x07, 0x0A)
+        };
+        egui::Panel::top("analyze_subheader")
+            .exact_size(36.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(sub_bg)
+                    .stroke(egui::Stroke::new(1.0, p.border_subtle))
+                    .inner_margin(egui::Margin::symmetric(16, 6)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    let games_lbl = if self.sidebar_collapsed {
+                        "Show Games"
+                    } else {
+                        "Hide Games"
+                    };
+                    if ui.small_button(games_lbl).clicked() {
+                        self.sidebar_collapsed = !self.sidebar_collapsed;
+                    }
+                    ui.add_space(10.0);
+                    ui.label(egui::RichText::new("Game Review").color(p.text_muted).size(12.0));
+                    ui.label(egui::RichText::new("/").color(p.text_muted).size(12.0));
+                    ui.label(
+                        egui::RichText::new("Match Analysis")
+                            .color(p.text_primary)
+                            .strong()
+                            .size(12.0),
+                    );
+                });
+            });
+
         if !self.sidebar_collapsed {
             egui::Panel::left("library_sidebar")
                 .resizable(true)

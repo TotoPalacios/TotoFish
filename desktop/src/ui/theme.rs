@@ -219,7 +219,7 @@ pub struct GradeMeta {
 pub fn grade_meta(classification: &str) -> GradeMeta {
     match classification {
         "brilliant" => GradeMeta {
-            label: "Brilliant",
+            label: "Giga",
             glyph: "!!",
             color: Color32::from_rgb(0x2D, 0xD4, 0xBF),
             bg: Color32::from_rgba_unmultiplied(0x2D, 0xD4, 0xBF, 42),
@@ -273,7 +273,7 @@ pub fn grade_meta(classification: &str) -> GradeMeta {
             bg: Color32::from_rgba_unmultiplied(0xF9, 0x73, 0x16, 42),
         },
         "blunder" => GradeMeta {
-            label: "Blunder",
+            label: "Troll",
             glyph: "??",
             color: ACCENT_RED,
             bg: Color32::from_rgba_unmultiplied(0xE2, 0x21, 0x1C, 58),

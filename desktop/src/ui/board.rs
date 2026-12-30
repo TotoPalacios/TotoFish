@@ -181,47 +181,63 @@ fn paint_arrow(painter: &egui::Painter, from: Pos2, to: Pos2, sq_size: f32, colo
 
 fn render_eval_bar(ui: &mut Ui, height: f32, cp: Option<i32>, mate: Option<i32>, flipped: bool) {
     let pal = crate::ui::theme::palette(ui.ctx());
-    let width = 26.0;
+    let width = 34.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
     let painter = ui.painter_at(rect);
-    let white_pct = (eval_to_win_pct(cp, mate) / 100.0).clamp(0.02, 0.98) as f32;
-    let white_leading = white_pct >= 0.5;
-    let dark_col = Color32::from_rgb(0x19, 0x1E, 0x26);
-    let light_col = Color32::from_rgb(0xEC, 0xEF, 0xF4);
+    let white_pct = (eval_to_win_pct(cp, mate) / 100.0).clamp(0.03, 0.97) as f32;
 
-    painter.rect_filled(rect, CornerRadius::same(5), dark_col);
-    let wh = rect.height() * white_pct;
-    let w_rect = if flipped {
-        Rect::from_min_size(rect.min, Vec2::new(rect.width(), wh))
+    // Outer sleek dark capsule matching the Game Review mockup
+    let capsule_bg = if pal.is_light {
+        pal.bg_surface
     } else {
-        Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - wh), rect.max)
+        Color32::from_rgb(0x12, 0x15, 0x1C)
     };
-    painter.rect_filled(w_rect, CornerRadius::same(4), light_col);
+    painter.rect_filled(rect, CornerRadius::same(8), capsule_bg);
     painter.rect_stroke(
         rect,
-        CornerRadius::same(5),
-        Stroke::new(1.0, pal.border),
+        CornerRadius::same(8),
+        Stroke::new(1.0, pal.border_subtle),
         StrokeKind::Inside,
     );
 
     let label = format_eval(cp, mate);
-    let (y, text_col) = if white_leading {
-        if flipped {
-            (rect.top() + 11.0, Color32::from_rgb(0x0D, 0x11, 0x17))
-        } else {
-            (rect.bottom() - 11.0, Color32::from_rgb(0x0D, 0x11, 0x17))
-        }
-    } else if flipped {
-        (rect.bottom() - 11.0, light_col)
-    } else {
-        (rect.top() + 11.0, light_col)
-    };
     painter.text(
-        Pos2::new(rect.center().x, y),
+        Pos2::new(rect.center().x, rect.top() + 14.0),
         Align2::CENTER_CENTER,
-        label,
+        &label,
         FontId::monospace(9.5),
-        text_col,
+        pal.text_primary,
+    );
+
+    let track = Rect::from_min_max(
+        Pos2::new(rect.left() + 8.0, rect.top() + 26.0),
+        Pos2::new(rect.right() - 8.0, rect.bottom() - 24.0),
+    );
+    let dark_col = Color32::from_rgb(0x1C, 0x21, 0x2B);
+    let light_col = Color32::from_rgb(0xEC, 0xEF, 0xF4);
+
+    painter.rect_filled(track, CornerRadius::same(4), dark_col);
+    let wh = track.height() * white_pct;
+    let w_rect = if flipped {
+        Rect::from_min_size(track.min, Vec2::new(track.width(), wh))
+    } else {
+        Rect::from_min_max(Pos2::new(track.left(), track.bottom() - wh), track.max)
+    };
+    painter.rect_filled(w_rect, CornerRadius::same(4), light_col);
+    painter.rect_stroke(
+        track,
+        CornerRadius::same(4),
+        Stroke::new(1.0, pal.border),
+        StrokeKind::Inside,
+    );
+
+    let pct_lbl = format!("{:.0}%", white_pct * 100.0);
+    painter.text(
+        Pos2::new(rect.center().x, rect.bottom() - 12.0),
+        Align2::CENTER_CENTER,
+        pct_lbl,
+        FontId::monospace(8.5),
+        pal.text_muted,
     );
 }
 

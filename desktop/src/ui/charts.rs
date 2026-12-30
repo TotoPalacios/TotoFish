@@ -115,6 +115,210 @@ pub fn render_eval_chart(ui: &mut Ui, moves: &[MoveReview], current_ply: usize) 
     None
 }
 
+pub fn render_eval_timeline(ui: &mut Ui, moves: &[MoveReview], current_ply: usize) -> Option<usize> {
+    if moves.is_empty() {
+        return None;
+    }
+    let pal = crate::ui::theme::palette(ui.ctx());
+    let desired = Vec2::new(ui.available_width().max(220.0), 156.0);
+    let (outer, resp) = ui.allocate_exact_size(desired, Sense::click_and_drag());
+    let painter = ui.painter_at(outer);
+
+    let bg = if pal.is_light {
+        pal.bg_chart
+    } else {
+        Color32::from_rgb(0x09, 0x0B, 0x10)
+    };
+    painter.rect(
+        outer,
+        CornerRadius::same(8),
+        bg,
+        Stroke::new(1.0, pal.border_subtle),
+        StrokeKind::Inside,
+    );
+
+    let pad_left = 30.0;
+    let pad_right = 12.0;
+    let pad_top = 14.0;
+    let pad_bottom = 22.0;
+    let plot = Rect::from_min_max(
+        Pos2::new(outer.left() + pad_left, outer.top() + pad_top),
+        Pos2::new(outer.right() - pad_right, outer.bottom() - pad_bottom),
+    );
+    if plot.width() <= 10.0 || plot.height() <= 10.0 {
+        return None;
+    }
+
+    // Clamp eval to [-6.0, +6.0] pawns for crisp editorial readability
+    let eval_pawns = |cp: Option<i32>, mate: Option<i32>| -> f32 {
+        if let Some(m) = mate {
+            return if m > 0 { 6.0 } else { -6.0 };
+        }
+        (cp.unwrap_or(0) as f32 / 100.0).clamp(-6.0, 6.0)
+    };
+
+    let max_ply = moves.len().max(1) as f32;
+    let x_for = |ply: usize| plot.left() + (ply as f32 / max_ply) * plot.width();
+    let y_for = |pawns: f32| {
+        let norm = (6.0 - pawns.clamp(-6.0, 6.0)) / 12.0;
+        plot.top() + norm * plot.height()
+    };
+
+    // Horizontal gridlines & Y-axis labels (+6 to -6)
+    let grid_col = if pal.is_light {
+        Color32::from_rgba_unmultiplied(0x14, 0x17, 0x1F, 22)
+    } else {
+        Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 16)
+    };
+    for &lvl in &[6.0_f32, 4.0, 2.0, 0.0, -2.0, -4.0, -6.0] {
+        let y = y_for(lvl);
+        let stroke = if lvl == 0.0 {
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(0x8B, 0x94, 0x9E, 72))
+        } else {
+            Stroke::new(0.8, grid_col)
+        };
+        painter.line_segment([Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)], stroke);
+        let lbl = if lvl > 0.0 {
+            format!("+{:.0}", lvl)
+        } else {
+            format!("{:.0}", lvl)
+        };
+        painter.text(
+            Pos2::new(plot.left() - 5.0, y),
+            Align2::RIGHT_CENTER,
+            lbl,
+            FontId::monospace(8.5),
+            pal.text_muted,
+        );
+    }
+
+    // X-axis move number ticks
+    let total_full_moves = moves.last().map(|m| m.move_number).unwrap_or(1).max(1);
+    let step_moves = if total_full_moves > 60 {
+        10
+    } else if total_full_moves > 25 {
+        5
+    } else {
+        2
+    };
+    for mv_num in (1..=total_full_moves).step_by(step_moves) {
+        let ply = ((mv_num - 1) * 2 + 1).min(moves.len());
+        let x = x_for(ply);
+        painter.text(
+            Pos2::new(x, outer.bottom() - 8.0),
+            Align2::CENTER_CENTER,
+            mv_num.to_string(),
+            FontId::monospace(8.5),
+            pal.text_muted,
+        );
+    }
+
+    // Build curve points
+    let mut pts: Vec<(Pos2, f32)> = Vec::with_capacity(moves.len() + 1);
+    let start_ev = eval_pawns(moves[0].eval_before_cp, moves[0].mate_before);
+    pts.push((Pos2::new(x_for(0), y_for(start_ev)), start_ev));
+    for m in moves {
+        let ev = eval_pawns(m.eval_after_cp, m.mate_after);
+        pts.push((Pos2::new(x_for(m.ply), y_for(ev)), ev));
+    }
+
+    let zero_y = y_for(0.0);
+    let pos_fill = Color32::from_rgba_unmultiplied(0x58, 0xC4, 0xDC, 34);
+    let neg_fill = Color32::from_rgba_unmultiplied(0xE2, 0x21, 0x1C, 38);
+    for w in pts.windows(2) {
+        let (a, ea) = w[0];
+        let (b, eb) = w[1];
+        let fill = if (ea + eb) >= 0.0 { pos_fill } else { neg_fill };
+        let poly = vec![a, b, Pos2::new(b.x, zero_y), Pos2::new(a.x, zero_y)];
+        painter.add(egui::Shape::convex_polygon(poly, fill, Stroke::NONE));
+
+        let seg_col = if (ea + eb) < -1.5 {
+            ACCENT_RED
+        } else {
+            Color32::from_rgb(0x9C, 0xB8, 0xC9)
+        };
+        painter.line_segment([a, b], Stroke::new(1.7, seg_col));
+    }
+
+    // Highlight best Giga/Great move and worst Troll/Mistake move with floating callout pills
+    let top_giga = moves
+        .iter()
+        .find(|m| m.classification == "brilliant")
+        .or_else(|| moves.iter().find(|m| m.classification == "great"));
+    let top_troll = moves
+        .iter()
+        .filter(|m| matches!(m.classification.as_str(), "blunder" | "missed_win"))
+        .max_by(|a, b| a.win_loss.partial_cmp(&b.win_loss).unwrap_or(std::cmp::Ordering::Equal));
+
+    for (opt_mv, above) in [(top_giga, true), (top_troll, false)] {
+        if let Some(m) = opt_mv {
+            let meta = grade_meta(&m.classification);
+            let pt = pts[m.ply.min(pts.len() - 1)].0;
+            painter.circle_filled(
+                pt,
+                7.0,
+                Color32::from_rgba_unmultiplied(meta.color.r(), meta.color.g(), meta.color.b(), 64),
+            );
+            painter.circle_filled(pt, 3.2, meta.color);
+
+            let pill_w = 112.0;
+            let pill_h = 26.0;
+            let px = (pt.x - pill_w * 0.5).clamp(plot.left() + 2.0, plot.right() - pill_w - 2.0);
+            let py = if above {
+                (pt.y - pill_h - 8.0).max(outer.top() + 3.0)
+            } else {
+                (pt.y + 8.0).min(plot.bottom() - pill_h - 2.0)
+            };
+            let pr = Rect::from_min_size(Pos2::new(px, py), Vec2::new(pill_w, pill_h));
+            let pill_bg = Color32::from_rgba_unmultiplied(0x0D, 0x11, 0x18, 232);
+            painter.rect_filled(pr, CornerRadius::same(5), pill_bg);
+            painter.rect_stroke(
+                pr,
+                CornerRadius::same(5),
+                Stroke::new(1.0, meta.color),
+                StrokeKind::Inside,
+            );
+            painter.text(
+                Pos2::new(pr.center().x, pr.top() + 8.0),
+                Align2::CENTER_CENTER,
+                format!("{} {}", meta.label.to_uppercase(), meta.glyph),
+                FontId::monospace(7.8),
+                meta.color,
+            );
+            let sep = if m.color == "white" { "." } else { "..." };
+            painter.text(
+                Pos2::new(pr.center().x, pr.bottom() - 7.5),
+                Align2::CENTER_CENTER,
+                format!(
+                    "{}{} {} ({})",
+                    m.move_number,
+                    sep,
+                    m.san,
+                    format_eval(m.eval_after_cp, m.mate_after)
+                ),
+                FontId::monospace(7.5),
+                Color32::from_rgb(0xE6, 0xEC, 0xF5),
+            );
+        }
+    }
+
+    // Active ply cursor
+    let clamped = current_ply.min(moves.len());
+    let cursor_x = x_for(clamped);
+    painter.line_segment(
+        [Pos2::new(cursor_x, plot.top()), Pos2::new(cursor_x, plot.bottom())],
+        Stroke::new(1.4, ACCENT_RED),
+    );
+
+    if (resp.clicked() || resp.dragged()) && plot.width() > 0.0 {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let ratio = ((pos.x - plot.left()) / plot.width()).clamp(0.0, 1.0);
+            return Some((ratio * max_ply).round() as usize);
+        }
+    }
+    None
+}
+
 pub fn render_wdl_bar(ui: &mut Ui, white: u64, draws: u64, black: u64, height: f32) {
     let total = (white + draws + black).max(1) as f32;
     let desired = Vec2::new(ui.available_width().max(60.0), height);
