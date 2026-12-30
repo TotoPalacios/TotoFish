@@ -1126,9 +1126,7 @@ impl TotoFishApp {
         }
 
         if let Some(r) = rating {
-            if self.active_view == AppView::Repertoire {
-                self.repertoire_state.handle_rating_hotkey(&self.store, r);
-            } else if self.active_view == AppView::Academy {
+            if self.active_view == AppView::Academy {
                 self.academy_state
                     .handle_hotkey(&self.store, AcademyHotkey::Rate(r));
             }
@@ -2177,7 +2175,7 @@ impl eframe::App for TotoFishApp {
                         self.active_view = AppView::Drills;
                     }
                     if act.open_repertoire_library {
-                        self.repertoire_state.mode = crate::ui::repertoire_view::RepMode::Library;
+                        self.repertoire_state.mode = crate::ui::repertoire_view::RepMode::Learn;
                         self.repertoire_state.refresh(&self.store, None);
                         self.active_view = AppView::Repertoire;
                     }

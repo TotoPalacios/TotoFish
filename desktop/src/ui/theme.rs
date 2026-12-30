@@ -278,6 +278,18 @@ pub fn grade_meta(classification: &str) -> GradeMeta {
             color: ACCENT_RED,
             bg: Color32::from_rgba_unmultiplied(0xE2, 0x21, 0x1C, 58),
         },
+        "wrong" => GradeMeta {
+            label: "Wrong",
+            glyph: "X",
+            color: ACCENT_RED,
+            bg: Color32::from_rgba_unmultiplied(0xE2, 0x21, 0x1C, 58),
+        },
+        "correct" => GradeMeta {
+            label: "Correct",
+            glyph: "*",
+            color: GREEN,
+            bg: Color32::from_rgba_unmultiplied(0x4A, 0xDE, 0x80, 42),
+        },
         _ => GradeMeta {
             label: "Move",
             glyph: ".",

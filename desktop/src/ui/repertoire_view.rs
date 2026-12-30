@@ -1,20 +1,24 @@
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{Context, CornerRadius, RichText, Stroke, Ui};
-use shakmaty::{CastlingMode, Color, Square};
+use shakmaty::{CastlingMode, Color, Position, Role, Square};
 
+use crate::academy::models::{OpeningCourse, OpeningLineNode, OpeningSrsState};
+use crate::academy::openings::{
+    builtin_opening_courses, course_from_custom_rep, course_mastery_pct, schedule_opening_node,
+};
 use crate::analysis::openings::{
-    entry_moves_history, opening_catalog, opening_families, popular_opening_indices,
+    entry_moves_history, opening_catalog, opening_families, popular_opening_indices, OpeningEntry,
 };
 use crate::analysis::repertoire::{
-    add_repertoire_move, compute_repertoire_srs, export_repertoire_pgn, import_opening_entries,
-    import_repertoire_pgn,
+    add_repertoire_move, export_repertoire_pgn, import_opening_entries, import_repertoire_pgn,
 };
-use crate::audio::AudioPlayer;
+use crate::audio::{AudioPlayer, SoundKind};
 use crate::chess_util::{
-    find_legal_move, normalize_fen_key, parse_fen, pos_to_fen, split_uci, turn_color_str,
-    uci_to_move,
+    find_legal_move, move_to_san, normalize_fen_key, parse_fen, pos_to_fen, split_uci,
+    turn_color_str, uci_to_move,
 };
 use crate::config::{BoardTheme, STARTING_FEN};
 use crate::db::store::Store;
@@ -27,15 +31,21 @@ use crate::ui::explorer_panel::{ExplorerAction, ExplorerWidgetState};
 use crate::ui::pieces::PieceTextures;
 use crate::ui::theme::{
     badge_chip, display_text, palette, primary_button, section_kicker, studio_card_elevated,
-    subtle_card_frame, ACCENT_RED, BG_BASE, BG_ELEVATED, BG_SURFACE, BORDER, BORDER_SUBTLE, GREEN,
-    INFO_BLUE, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    subtle_card_frame, ACCENT_RED, BG_ELEVATED, BG_SURFACE, BORDER_SUBTLE, GREEN, INFO_BLUE,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RepMode {
+    Learn,
     Library,
     Build,
-    Train,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LearnMode {
+    Guided,
+    Drill,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +59,17 @@ pub enum LibrarySection {
 struct HistEntry {
     fen: String,
     last_move: Option<(Square, Square)>,
+}
+
+#[derive(Debug, Clone)]
+struct WrongMoveState {
+    fen_after: String,
+    from: Square,
+    to: Square,
+    #[allow(dead_code)]
+    played_san: String,
+    #[allow(dead_code)]
+    expected_san: String,
 }
 
 pub struct RepertoireViewState {
@@ -77,20 +98,23 @@ pub struct RepertoireViewState {
     pub board: BoardInteraction,
     pub explorer: ExplorerWidgetState,
 
-    // train SRS state
-    pub due_queue: Vec<RepertoireNode>,
-    pub train_idx: usize,
-    pub train_answered: u8, // 0 idle, 1 correct, 2 wrong
-    pub train_practiced: usize,
-    pub train_correct: usize,
-    pub train_wrong: usize,
-    pub train_all_mode: bool,
-    pub train_streak: usize,
-    pub train_best_streak: usize,
-    pub train_show_hint: bool,
-    pub train_peek: bool,
-    pub train_auto_next: bool,
-    train_pending_next_at: Option<Instant>,
+    // interactive Learn opening trainer state
+    pub courses: Vec<OpeningCourse>,
+    ad_hoc_course: Option<OpeningCourse>,
+    learn_srs: HashMap<String, HashMap<String, OpeningSrsState>>,
+    pub learn_course_idx: usize,
+    pub learn_line_idx: usize,
+    pub learn_step_idx: usize,
+    pub learn_mode: LearnMode,
+    learn_wrong: Option<WrongMoveState>,
+    pub learn_show_hint: bool,
+    pub learn_show_move: bool,
+    learn_had_mistake: bool,
+    pub learn_line_complete: bool,
+    pub learn_coach_msg: String,
+    pub learn_streak: usize,
+    pub learn_best_streak: usize,
+    learn_opp_reply_at: Option<Instant>,
 
     // embedded ECO opening library state
     pub lib_query: String,
@@ -114,7 +138,7 @@ impl Default for RepertoireViewState {
             selected_id: None,
             active_rep: None,
             nodes: Vec::new(),
-            mode: RepMode::Library,
+            mode: RepMode::Learn,
             loaded: false,
             show_new: false,
             new_name: String::new(),
@@ -131,19 +155,22 @@ impl Default for RepertoireViewState {
             comment_draft: String::new(),
             board: BoardInteraction::default(),
             explorer: ExplorerWidgetState::default(),
-            due_queue: Vec::new(),
-            train_idx: 0,
-            train_answered: 0,
-            train_practiced: 0,
-            train_correct: 0,
-            train_wrong: 0,
-            train_all_mode: false,
-            train_streak: 0,
-            train_best_streak: 0,
-            train_show_hint: false,
-            train_peek: false,
-            train_auto_next: true,
-            train_pending_next_at: None,
+            courses: Vec::new(),
+            ad_hoc_course: None,
+            learn_srs: HashMap::new(),
+            learn_course_idx: 0,
+            learn_line_idx: 0,
+            learn_step_idx: 0,
+            learn_mode: LearnMode::Guided,
+            learn_wrong: None,
+            learn_show_hint: false,
+            learn_show_move: false,
+            learn_had_mistake: false,
+            learn_line_complete: false,
+            learn_coach_msg: String::new(),
+            learn_streak: 0,
+            learn_best_streak: 0,
+            learn_opp_reply_at: None,
             lib_query: String::new(),
             lib_volume: None,
             lib_family: String::new(),
@@ -163,6 +190,161 @@ impl Default for RepertoireViewState {
     }
 }
 
+pub fn course_from_catalog_entry(entry: &OpeningEntry, color: Color) -> Option<OpeningCourse> {
+    let moves = entry_moves_history(&entry.pgn);
+    if moves.is_empty() {
+        return None;
+    }
+    let mut prev_fen = STARTING_FEN.to_string();
+    let mut nodes = Vec::with_capacity(moves.len());
+    for (idx, (fen_after, uci, san)) in moves.into_iter().enumerate() {
+        let is_user_move = (color == Color::White) == (turn_color_str(&prev_fen) == "white");
+        nodes.push(OpeningLineNode {
+            key: format!("cat:{}:{}:{}", entry.eco, entry.pgn.len(), idx + 1),
+            line_name: entry.name.clone(),
+            fen: prev_fen,
+            move_uci: uci,
+            move_san: san,
+            next_fen: fen_after.clone(),
+            strategic_idea: format!("Book move in {} ({}).", entry.name, entry.eco),
+            plan_arrows: Vec::new(),
+            plan_highlights: Vec::new(),
+            depth_ply: idx + 1,
+            is_user_move,
+        });
+        prev_fen = fen_after;
+    }
+    let col_str = if color == Color::Black {
+        "black"
+    } else {
+        "white"
+    };
+    Some(OpeningCourse {
+        id: format!("cat_{}_{}", entry.eco.to_ascii_lowercase(), entry.pgn.len()),
+        name: entry.name.clone(),
+        color: col_str.to_string(),
+        summary: format!("{} ({})", entry.name, entry.eco),
+        root_fen: STARTING_FEN.to_string(),
+        is_custom: true,
+        custom_rep_id: None,
+        nodes,
+    })
+}
+
+fn course_from_custom_repertoire_lines(store: &Store, rep_id: i64) -> Option<OpeningCourse> {
+    let rep = store.get_repertoire(rep_id).ok().flatten()?;
+    let db_nodes = store.list_repertoire_nodes(rep_id, None).ok()?;
+    if db_nodes.is_empty() {
+        return None;
+    }
+    let mut by_fen: HashMap<String, Vec<&RepertoireNode>> = HashMap::new();
+    for n in &db_nodes {
+        by_fen.entry(n.fen_key.clone()).or_default().push(n);
+    }
+
+    let root_key = normalize_fen_key(&rep.root_fen);
+    let mut paths: Vec<Vec<&RepertoireNode>> = Vec::new();
+    let mut cur_path: Vec<&RepertoireNode> = Vec::new();
+    let mut visited: HashSet<String> = HashSet::new();
+    visited.insert(root_key.clone());
+
+    fn dfs<'a>(
+        fen_key: &str,
+        by_fen: &HashMap<String, Vec<&'a RepertoireNode>>,
+        visited: &mut HashSet<String>,
+        cur: &mut Vec<&'a RepertoireNode>,
+        out: &mut Vec<Vec<&'a RepertoireNode>>,
+    ) {
+        if out.len() >= 16 {
+            return;
+        }
+        let Some(children) = by_fen.get(fen_key) else {
+            if !cur.is_empty() {
+                out.push(cur.clone());
+            }
+            return;
+        };
+        let mut extended = false;
+        for &child in children {
+            let next_key = normalize_fen_key(&child.next_fen);
+            if !visited.insert(next_key.clone()) {
+                continue;
+            }
+            extended = true;
+            cur.push(child);
+            dfs(&next_key, by_fen, visited, cur, out);
+            cur.pop();
+            visited.remove(&next_key);
+            if out.len() >= 16 {
+                return;
+            }
+        }
+        if !extended && !cur.is_empty() {
+            out.push(cur.clone());
+        }
+    }
+
+    dfs(&root_key, &by_fen, &mut visited, &mut cur_path, &mut paths);
+    if paths.is_empty() {
+        return course_from_custom_rep(store, rep_id);
+    }
+
+    let mut nodes = Vec::new();
+    for (p_idx, path) in paths.into_iter().enumerate() {
+        let line_name = format!("Variation {}", p_idx + 1);
+        for (i, n) in path.into_iter().enumerate() {
+            let is_white_turn = n.fen.split_whitespace().nth(1) != Some("b");
+            let is_user_move = (rep.color == "white" && is_white_turn)
+                || (rep.color == "black" && !is_white_turn);
+            let idea = if n.comment.trim().is_empty() {
+                "Your prepared repertoire move.".to_string()
+            } else {
+                n.comment.clone()
+            };
+            nodes.push(OpeningLineNode {
+                key: format!("rep:{}:{}", rep.id, n.id),
+                line_name: line_name.clone(),
+                fen: n.fen.clone(),
+                move_uci: n.move_uci.clone(),
+                move_san: n.move_san.clone(),
+                next_fen: n.next_fen.clone(),
+                strategic_idea: idea,
+                plan_arrows: Vec::new(),
+                plan_highlights: Vec::new(),
+                depth_ply: i + 1,
+                is_user_move,
+            });
+        }
+    }
+
+    Some(OpeningCourse {
+        id: format!("custom_{}", rep.id),
+        name: rep.name,
+        color: rep.color,
+        summary: "Custom repertoire variations.".to_string(),
+        root_fen: rep.root_fen,
+        is_custom: true,
+        custom_rep_id: Some(rep.id),
+        nodes,
+    })
+}
+
+fn format_move_strip(nodes: &[OpeningLineNode], step_idx: usize) -> String {
+    let upto = step_idx.min(nodes.len());
+    if upto == 0 {
+        return String::new();
+    }
+    let mut parts = Vec::new();
+    for (i, n) in nodes[..upto].iter().enumerate() {
+        if i % 2 == 0 {
+            parts.push(format!("{}. {}", i / 2 + 1, n.move_san));
+        } else {
+            parts.push(n.move_san.clone());
+        }
+    }
+    parts.join(" ")
+}
+
 impl RepertoireViewState {
     pub fn is_favorite(&self, pgn: &str) -> bool {
         self.lib_favorites.iter().any(|k| k == pgn)
@@ -177,6 +359,34 @@ impl RepertoireViewState {
         let _ = store.set_opening_favorites(&self.lib_favorites);
     }
 
+    pub fn reload_courses(&mut self, store: &Store) {
+        let mut all: Vec<OpeningCourse> = builtin_opening_courses().to_vec();
+        for r in &self.reps {
+            if let Some(c) = course_from_custom_repertoire_lines(store, r.id) {
+                all.push(c);
+            }
+        }
+        if let Some(ref extra) = self.ad_hoc_course {
+            all.push(extra.clone());
+        }
+        self.courses = all;
+        self.learn_srs.clear();
+        for c in &self.courses {
+            let map = store.list_opening_srs(&c.id).unwrap_or_default();
+            self.learn_srs.insert(c.id.clone(), map);
+        }
+        if self.learn_course_idx >= self.courses.len() {
+            self.learn_course_idx = 0;
+        }
+        let line_count = self.current_line_names().len();
+        if line_count > 0 && self.learn_line_idx >= line_count {
+            self.learn_line_idx = 0;
+        }
+        if self.learn_coach_msg.is_empty() && !self.courses.is_empty() {
+            self.start_learn_line(None);
+        }
+    }
+
     pub fn refresh(&mut self, store: &Store, pick_id: Option<i64>) {
         self.loaded = true;
         if let Ok(favs) = store.get_opening_favorites() {
@@ -185,9 +395,6 @@ impl RepertoireViewState {
         match store.list_repertoires() {
             Ok(list) => {
                 self.reps = list;
-                if self.reps.is_empty() && self.mode != RepMode::Library {
-                    self.mode = RepMode::Library;
-                }
                 let target = pick_id
                     .or(self.selected_id)
                     .or_else(|| self.reps.first().map(|r| r.id));
@@ -203,6 +410,7 @@ impl RepertoireViewState {
             }
             Err(err) => self.banner = Some((false, err.to_string())),
         }
+        self.reload_courses(store);
     }
 
     pub fn load_rep(&mut self, store: &Store, rep_id: i64) {
@@ -210,9 +418,6 @@ impl RepertoireViewState {
         match store.get_repertoire(rep_id) {
             Ok(Some(rep)) => {
                 let nodes = store.list_repertoire_nodes(rep_id, None).unwrap_or_default();
-                let due = store
-                    .list_due_repertoire_nodes(rep_id, 100)
-                    .unwrap_or_default();
                 self.history = vec![HistEntry {
                     fen: rep.root_fen.clone(),
                     last_move: None,
@@ -220,12 +425,6 @@ impl RepertoireViewState {
                 self.hist_idx = 0;
                 self.active_rep = Some(rep);
                 self.nodes = nodes;
-                self.due_queue = due;
-                self.train_idx = 0;
-                self.train_answered = 0;
-                self.train_practiced = 0;
-                self.train_correct = 0;
-                self.train_wrong = 0;
                 self.board.clear_annotations();
             }
             Ok(None) => {
@@ -236,52 +435,381 @@ impl RepertoireViewState {
         }
     }
 
-    pub fn handle_rating_hotkey(&mut self, store: &Store, rating: u8) -> bool {
-        if self.mode != RepMode::Train || self.train_answered == 0 {
-            return false;
+    pub fn current_course(&self) -> Option<&OpeningCourse> {
+        self.courses.get(self.learn_course_idx)
+    }
+
+    pub fn current_line_names(&self) -> Vec<String> {
+        let Some(course) = self.current_course() else {
+            return Vec::new();
+        };
+        let mut names = Vec::new();
+        for n in &course.nodes {
+            if !names.contains(&n.line_name) {
+                names.push(n.line_name.clone());
+            }
         }
-        self.apply_rating(store, rating);
+        names
+    }
+
+    pub fn current_line_nodes(&self) -> Vec<OpeningLineNode> {
+        let Some(course) = self.current_course() else {
+            return Vec::new();
+        };
+        let names = self.current_line_names();
+        let Some(target) = names.get(self.learn_line_idx) else {
+            return Vec::new();
+        };
+        course
+            .nodes
+            .iter()
+            .filter(|n| &n.line_name == target)
+            .cloned()
+            .collect()
+    }
+
+    fn current_learn_fen_and_last(&self) -> (String, Option<(Square, Square)>) {
+        if let Some(ref w) = self.learn_wrong {
+            return (w.fen_after.clone(), Some((w.from, w.to)));
+        }
+        let line = self.current_line_nodes();
+        if self.learn_step_idx > 0 {
+            if let Some(prev) = line.get(self.learn_step_idx - 1) {
+                return (prev.next_fen.clone(), split_uci(&prev.move_uci));
+            }
+        }
+        let root = self
+            .current_course()
+            .map(|c| c.root_fen.clone())
+            .unwrap_or_else(|| STARTING_FEN.to_string());
+        (root, None)
+    }
+
+    fn prompt_for_user_step(&self, opp_note: Option<&str>) -> String {
+        match self.learn_mode {
+            LearnMode::Guided => {
+                if let Some(note) = opp_note {
+                    let trimmed = note.trim();
+                    if !trimmed.is_empty() {
+                        return format!("{} Now find your reply.", trimmed);
+                    }
+                }
+                "Your turn. Play the opening move on the board.".to_string()
+            }
+            LearnMode::Drill => "Your turn. Play the prepared move from memory.".to_string(),
+        }
+    }
+
+    pub fn start_learn_line(&mut self, now: Option<Instant>) {
+        self.learn_step_idx = 0;
+        self.learn_wrong = None;
+        self.learn_show_hint = false;
+        self.learn_show_move = false;
+        self.learn_had_mistake = false;
+        self.learn_line_complete = false;
+        self.learn_opp_reply_at = None;
+        self.board.clear_annotations();
+        let line = self.current_line_nodes();
+        let Some(first) = line.first() else {
+            self.learn_line_complete = true;
+            self.learn_coach_msg = "No moves in this variation.".to_string();
+            return;
+        };
+        if !first.is_user_move {
+            let base = now.unwrap_or_else(Instant::now);
+            self.learn_opp_reply_at = Some(base + Duration::from_millis(360));
+            self.learn_coach_msg = format!("Opponent opens with {}...", first.move_san);
+        } else {
+            self.learn_coach_msg = self.prompt_for_user_step(None);
+        }
+    }
+
+    pub fn poll_learn_opponent(&mut self, now: Instant) -> (Option<String>, Option<Duration>) {
+        if self.mode != RepMode::Learn
+            || self.learn_wrong.is_some()
+            || self.learn_line_complete
+        {
+            return (None, None);
+        }
+        let Some(at) = self.learn_opp_reply_at else {
+            return (None, None);
+        };
+        if now < at {
+            let wait = at
+                .saturating_duration_since(now)
+                .min(Duration::from_millis(60));
+            return (None, Some(wait));
+        }
+        self.learn_opp_reply_at = None;
+        let line = self.current_line_nodes();
+        let Some(node) = line.get(self.learn_step_idx) else {
+            self.learn_line_complete = true;
+            self.learn_coach_msg = "Variation complete! Great work.".to_string();
+            return (None, None);
+        };
+        if node.is_user_move {
+            return (None, None);
+        }
+        let san = node.move_san.clone();
+        let opp_idea = node.strategic_idea.clone();
+        self.learn_step_idx += 1;
+        match line.get(self.learn_step_idx) {
+            None => {
+                self.learn_line_complete = true;
+                self.learn_coach_msg = "Variation complete! Great work.".to_string();
+                (Some(san), None)
+            }
+            Some(next) if !next.is_user_move => {
+                self.learn_opp_reply_at = Some(now + Duration::from_millis(360));
+                (Some(san), Some(Duration::from_millis(60)))
+            }
+            Some(_) => {
+                self.learn_coach_msg = self.prompt_for_user_step(Some(&opp_idea));
+                (Some(san), None)
+            }
+        }
+    }
+
+    pub fn submit_learn_move(
+        &mut self,
+        store: &Store,
+        from: Square,
+        to: Square,
+        promotion: Option<Role>,
+        now: Instant,
+    ) -> Option<bool> {
+        if self.mode != RepMode::Learn
+            || self.learn_wrong.is_some()
+            || self.learn_line_complete
+            || self.learn_opp_reply_at.is_some()
+        {
+            return None;
+        }
+        let course_id = self.current_course()?.id.clone();
+        let line = self.current_line_nodes();
+        let node = line.get(self.learn_step_idx)?.clone();
+        if !node.is_user_move {
+            return None;
+        }
+        let board = parse_fen(&node.fen).ok()?;
+        let mv = find_legal_move(&board, from, to, promotion)?;
+        let played_uci = mv.to_uci(CastlingMode::Standard).to_string();
+        let played_san = move_to_san(&board, mv);
+
+        if played_uci == node.move_uci {
+            self.learn_show_hint = false;
+            self.learn_show_move = false;
+            self.learn_streak += 1;
+            self.learn_best_streak = self.learn_best_streak.max(self.learn_streak);
+            let rating = if self.learn_had_mistake { 2 } else { 3 };
+            let prev = self
+                .learn_srs
+                .get(&course_id)
+                .and_then(|m| m.get(&node.key));
+            if let Ok(updated) =
+                schedule_opening_node(store, &course_id, &node.key, prev, rating)
+            {
+                self.learn_srs
+                    .entry(course_id)
+                    .or_default()
+                    .insert(node.key.clone(), updated);
+            }
+            self.learn_had_mistake = false;
+            self.learn_step_idx += 1;
+            match line.get(self.learn_step_idx) {
+                None => {
+                    self.learn_line_complete = true;
+                    self.learn_coach_msg =
+                        format!("Variation complete! {} - {}", node.move_san, node.strategic_idea);
+                }
+                Some(next) if !next.is_user_move => {
+                    self.learn_opp_reply_at = Some(now + Duration::from_millis(360));
+                    self.learn_coach_msg = if self.learn_mode == LearnMode::Guided {
+                        node.strategic_idea.clone()
+                    } else {
+                        format!("Correct: {}!", node.move_san)
+                    };
+                }
+                Some(_) => {
+                    self.learn_coach_msg = if self.learn_mode == LearnMode::Guided {
+                        format!("{} Keep going!", node.strategic_idea)
+                    } else {
+                        format!("Correct: {}! Your move again.", node.move_san)
+                    };
+                }
+            }
+            Some(true)
+        } else {
+            let mut after = board.clone();
+            after.play_unchecked(mv);
+            let fen_after = pos_to_fen(&after);
+            let first_mistake = !self.learn_had_mistake;
+            self.learn_streak = 0;
+            self.learn_had_mistake = true;
+            if first_mistake {
+                let prev = self
+                    .learn_srs
+                    .get(&course_id)
+                    .and_then(|m| m.get(&node.key));
+                if let Ok(updated) =
+                    schedule_opening_node(store, &course_id, &node.key, prev, 1)
+                {
+                    self.learn_srs
+                        .entry(course_id)
+                        .or_default()
+                        .insert(node.key.clone(), updated);
+                }
+            }
+            self.learn_coach_msg = match self.learn_mode {
+                LearnMode::Guided => format!(
+                    "While fine, this line recommends {}. {}",
+                    node.move_san, node.strategic_idea
+                ),
+                LearnMode::Drill => format!(
+                    "Not {}. This line expects a different reply.",
+                    played_san
+                ),
+            };
+            self.learn_wrong = Some(WrongMoveState {
+                fen_after,
+                from,
+                to,
+                played_san,
+                expected_san: node.move_san.clone(),
+            });
+            Some(false)
+        }
+    }
+
+    pub fn retry_learn_move(&mut self) {
+        self.learn_wrong = None;
+        self.learn_show_hint = false;
+        self.board.clear_annotations();
+        self.learn_coach_msg = "Try again - find the recommended move.".to_string();
+    }
+
+    pub fn undo_learn_step(&mut self) {
+        if self.learn_wrong.is_some() {
+            self.retry_learn_move();
+            return;
+        }
+        self.learn_opp_reply_at = None;
+        self.learn_line_complete = false;
+        self.learn_show_hint = false;
+        self.learn_show_move = false;
+        self.learn_had_mistake = false;
+        self.board.clear_annotations();
+        let line = self.current_line_nodes();
+        if line.is_empty() {
+            self.learn_step_idx = 0;
+            return;
+        }
+        let mut target = 0usize;
+        for i in (0..self.learn_step_idx.min(line.len())).rev() {
+            if line[i].is_user_move {
+                target = i;
+                break;
+            }
+        }
+        self.learn_step_idx = target;
+        self.learn_coach_msg = self.prompt_for_user_step(None);
+    }
+
+    pub fn step_learn_prev(&mut self) {
+        if self.learn_wrong.is_some() {
+            self.retry_learn_move();
+            return;
+        }
+        self.learn_opp_reply_at = None;
+        self.learn_show_hint = false;
+        self.learn_show_move = false;
+        self.learn_line_complete = false;
+        self.board.clear_annotations();
+        if self.learn_step_idx > 0 {
+            self.learn_step_idx -= 1;
+        }
+        let line = self.current_line_nodes();
+        if let Some(node) = line.get(self.learn_step_idx) {
+            if node.is_user_move {
+                self.learn_coach_msg = self.prompt_for_user_step(None);
+            } else {
+                self.learn_coach_msg = format!("Opponent move: {} - step forward or play along.", node.move_san);
+            }
+        }
+    }
+
+    pub fn step_learn_next(&mut self) {
+        self.learn_wrong = None;
+        self.learn_opp_reply_at = None;
+        self.learn_show_hint = false;
+        self.learn_show_move = false;
+        self.board.clear_annotations();
+        let line = self.current_line_nodes();
+        if self.learn_step_idx < line.len() {
+            let played = &line[self.learn_step_idx];
+            self.learn_step_idx += 1;
+            if self.learn_step_idx >= line.len() {
+                self.learn_line_complete = true;
+                self.learn_coach_msg = format!("Variation complete! {} - {}", played.move_san, played.strategic_idea);
+            } else {
+                self.learn_coach_msg = played.strategic_idea.clone();
+            }
+        }
+    }
+
+    pub fn next_learn_variation(&mut self, now: Option<Instant>) {
+        let count = self.current_line_names().len().max(1);
+        self.learn_line_idx = (self.learn_line_idx + 1) % count;
+        self.start_learn_line(now);
+    }
+
+    pub fn launch_catalog_entry_learn(
+        &mut self,
+        store: &Store,
+        entry: &OpeningEntry,
+        color: Color,
+        now: Option<Instant>,
+    ) -> bool {
+        let Some(course) = course_from_catalog_entry(entry, color) else {
+            return false;
+        };
+        self.stop_lib_autoplay();
+        self.ad_hoc_course = Some(course);
+        self.reload_courses(store);
+        self.learn_course_idx = self.courses.len().saturating_sub(1);
+        self.learn_line_idx = 0;
+        self.learn_mode = LearnMode::Guided;
+        self.mode = RepMode::Learn;
+        self.start_learn_line(now);
         true
     }
 
-    fn apply_rating(&mut self, store: &Store, rating: u8) {
-        let (Some(rep), Some(node)) = (
-            self.active_rep.clone(),
-            self.due_queue.get(self.train_idx).cloned(),
-        ) else {
-            return;
+    pub fn launch_custom_rep_learn(
+        &mut self,
+        store: &Store,
+        rep_id: i64,
+        drill: bool,
+        now: Option<Instant>,
+    ) -> bool {
+        self.stop_lib_autoplay();
+        self.reload_courses(store);
+        let Some(idx) = self
+            .courses
+            .iter()
+            .position(|c| c.custom_rep_id == Some(rep_id))
+        else {
+            return false;
         };
-        let srs = compute_repertoire_srs(
-            node.reps,
-            node.interval_days,
-            node.ease_factor,
-            node.lapses,
-            rating,
-            None,
-        );
-        if let Ok(Some(updated_node)) = store.update_repertoire_node_srs(node.id, &srs) {
-            if let Some(slot) = self.nodes.iter_mut().find(|n| n.id == updated_node.id) {
-                *slot = updated_node;
-            }
-        }
-        if let Ok(Some(updated_rep)) = store.get_repertoire(rep.id) {
-            if let Some(slot) = self.reps.iter_mut().find(|r| r.id == updated_rep.id) {
-                *slot = updated_rep.clone();
-            }
-            self.active_rep = Some(updated_rep);
-        }
-        self.train_answered = 0;
-        self.train_show_hint = false;
-        self.train_peek = false;
-        self.train_pending_next_at = None;
-        if self.train_idx + 1 < self.due_queue.len() {
-            self.train_idx += 1;
-            self.banner = None;
+        self.learn_course_idx = idx;
+        self.learn_line_idx = 0;
+        self.learn_mode = if drill {
+            LearnMode::Drill
         } else {
-            self.due_queue.clear();
-            self.train_idx = 0;
-            self.banner = Some((true, "Session complete. All moves in this queue practiced.".to_string()));
-        }
+            LearnMode::Guided
+        };
+        self.mode = RepMode::Learn;
+        self.start_learn_line(now);
+        true
     }
 
     /// Returns (mastered, learning, total_user_nodes, gap_count) for the active repertoire.
@@ -314,9 +842,8 @@ impl RepertoireViewState {
             return Vec::new();
         };
         let side = rep.color.as_str();
-        let covered: std::collections::HashSet<&str> =
-            self.nodes.iter().map(|n| n.fen_key.as_str()).collect();
-        let mut seen = std::collections::HashSet::new();
+        let covered: HashSet<&str> = self.nodes.iter().map(|n| n.fen_key.as_str()).collect();
+        let mut seen = HashSet::new();
         let mut gaps = Vec::new();
         for n in &self.nodes {
             if turn_color_str(&n.next_fen) == side {
@@ -336,51 +863,17 @@ impl RepertoireViewState {
             self.history.truncate(self.hist_idx + 1);
             self.history.push(HistEntry { fen, last_move });
             self.hist_idx = self.history.len() - 1;
-            self.banner = Some((true, "Jumped to an uncovered reply - play or click a move to plug this gap.".to_string()));
+            self.banner = Some((
+                true,
+                "Jumped to an uncovered reply - play or click a move to plug this gap.".to_string(),
+            ));
             true
         } else {
-            self.banner = Some((true, "No gaps detected - every opponent reply in your tree has a response.".to_string()));
+            self.banner = Some((
+                true,
+                "No gaps detected - every opponent reply in your tree has a response.".to_string(),
+            ));
             false
-        }
-    }
-
-    pub fn start_training(&mut self, store: &Store, practice_all: bool) {
-        self.stop_lib_autoplay();
-        self.train_all_mode = practice_all;
-        self.train_idx = 0;
-        self.train_answered = 0;
-        self.train_show_hint = false;
-        self.train_peek = false;
-        self.train_pending_next_at = None;
-        self.mode = RepMode::Train;
-        if let Some(ref rep) = self.active_rep {
-            if practice_all {
-                let side = rep.color.as_str();
-                self.due_queue = self
-                    .nodes
-                    .iter()
-                    .filter(|n| turn_color_str(&n.fen) == side)
-                    .cloned()
-                    .collect();
-            } else {
-                self.due_queue = store
-                    .list_due_repertoire_nodes(rep.id, 100)
-                    .unwrap_or_default();
-            }
-        }
-    }
-
-    pub fn poll_train_auto_next(&mut self, store: &Store, now: Instant) -> Option<Duration> {
-        let at = self.train_pending_next_at?;
-        if !self.train_auto_next || self.mode != RepMode::Train || self.train_answered != 1 {
-            self.train_pending_next_at = None;
-            return None;
-        }
-        if now >= at {
-            self.apply_rating(store, 3);
-            None
-        } else {
-            Some(at.saturating_duration_since(now))
         }
     }
 
@@ -537,8 +1030,15 @@ pub fn render_repertoire_view(
         st.refresh(store, None);
     }
     st.tick_lib_autoplay(ctx);
-    if let Some(remaining) = st.poll_train_auto_next(store, Instant::now()) {
-        ctx.request_repaint_after(remaining.min(Duration::from_millis(80)));
+    let (opp_san, opp_wait) = st.poll_learn_opponent(Instant::now());
+    if let Some(san) = opp_san {
+        audio.play_san(Some(&san));
+        if st.learn_line_complete {
+            audio.play(SoundKind::Correct);
+        }
+    }
+    if let Some(dur) = opp_wait {
+        ctx.request_repaint_after(dur);
     }
 
     let p = palette(ctx);
@@ -556,11 +1056,10 @@ pub fn render_repertoire_view(
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 16.0;
-                let due_cnt = st.active_rep.as_ref().map(|r| r.due_count).unwrap_or(0);
                 let tabs = [
+                    (RepMode::Learn, "Learn".to_string()),
                     (RepMode::Library, format!("Openings ({})", catalog.len())),
                     (RepMode::Build, "Builder & Gaps".to_string()),
-                    (RepMode::Train, format!("Trainer ({} due)", due_cnt)),
                 ];
                 for (tab_mode, label) in tabs {
                     let active = st.mode == tab_mode;
@@ -588,80 +1087,108 @@ pub fn render_repertoire_view(
                     }
                     if resp.clicked() {
                         match tab_mode {
+                            RepMode::Learn => {
+                                st.stop_lib_autoplay();
+                                st.mode = RepMode::Learn;
+                                if st.courses.is_empty() {
+                                    st.reload_courses(store);
+                                }
+                                if st.learn_opp_reply_at.is_some() {
+                                    ctx.request_repaint_after(Duration::from_millis(60));
+                                }
+                            }
                             RepMode::Library => st.mode = RepMode::Library,
                             RepMode::Build => {
                                 st.stop_lib_autoplay();
                                 st.mode = RepMode::Build;
-                            }
-                            RepMode::Train => {
-                                let practice_all = due_cnt == 0;
-                                st.start_training(store, practice_all);
                             }
                         }
                     }
                 }
 
                 ui.spacing_mut().item_spacing.x = 8.0;
-                ui.add_space(10.0);
 
-                let sel_label = st
-                    .active_rep
-                    .as_ref()
-                    .map(|r| format!("{} ({}, {} due)", r.name, r.color, r.due_count))
-                    .unwrap_or_else(|| "Select repertoire...".to_string());
-                let mut pick_rep: Option<i64> = None;
-                egui::ComboBox::from_id_salt("rep_selector")
-                    .width(230.0)
-                    .selected_text(sel_label)
-                    .show_ui(ui, |ui| {
-                        for r in &st.reps {
-                            let lbl = format!("{} ({}, {} due)", r.name, r.color, r.due_count);
-                            if ui.selectable_label(st.selected_id == Some(r.id), lbl).clicked() {
-                                pick_rep = Some(r.id);
-                            }
-                        }
-                    });
-                if let Some(id) = pick_rep {
-                    st.load_rep(store, id);
-                }
+                if st.mode == RepMode::Learn {
+                    if let Some(course) = st.current_course() {
+                        let pct = st
+                            .learn_srs
+                            .get(&course.id)
+                            .map(|m| course_mastery_pct(course, m))
+                            .unwrap_or(0.0);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(format!("Mastery {:.0}%", pct))
+                                    .monospace()
+                                    .color(p.text_muted)
+                                    .size(11.5),
+                            );
+                        });
+                    }
+                } else if st.mode == RepMode::Build {
+                    ui.add_space(10.0);
 
-                if ui.button("+ New").clicked() {
-                    st.show_new = !st.show_new;
-                }
-
-                if let Some(rep) = st.active_rep.clone() {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Delete").clicked() {
-                            let _ = store.delete_repertoire(rep.id);
-                            st.selected_id = None;
-                            st.active_rep = None;
-                            st.nodes.clear();
-                            st.refresh(store, None);
-                        }
-                        if ui.button("Export PGN").clicked() {
-                            if let Some(path) = rfd::FileDialog::new()
-                                .add_filter("PGN", &["pgn"])
-                                .set_file_name(&format!("{}.pgn", rep.name.replace(' ', "_")))
-                                .save_file()
-                            {
-                                let pgn = export_repertoire_pgn(&rep, &st.nodes);
-                                match std::fs::write(&path, pgn) {
-                                    Ok(()) => {
-                                        st.banner =
-                                            Some((true, format!("Exported to {}", path.display())))
-                                    }
-                                    Err(e) => st.banner = Some((false, e.to_string())),
+                    let sel_label = st
+                        .active_rep
+                        .as_ref()
+                        .map(|r| format!("{} ({}, {} due)", r.name, r.color, r.due_count))
+                        .unwrap_or_else(|| "Select repertoire...".to_string());
+                    let mut pick_rep: Option<i64> = None;
+                    egui::ComboBox::from_id_salt("rep_selector")
+                        .width(230.0)
+                        .selected_text(sel_label)
+                        .show_ui(ui, |ui| {
+                            for r in &st.reps {
+                                let lbl = format!("{} ({}, {} due)", r.name, r.color, r.due_count);
+                                if ui.selectable_label(st.selected_id == Some(r.id), lbl).clicked()
+                                {
+                                    pick_rep = Some(r.id);
                                 }
                             }
-                        }
-                        if ui.button("Import PGN").clicked() {
-                            st.show_import = !st.show_import;
-                        }
-                    });
+                        });
+                    if let Some(id) = pick_rep {
+                        st.load_rep(store, id);
+                    }
+
+                    if ui.button("+ New").clicked() {
+                        st.show_new = !st.show_new;
+                    }
+
+                    if let Some(rep) = st.active_rep.clone() {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Delete").clicked() {
+                                let _ = store.delete_repertoire(rep.id);
+                                st.selected_id = None;
+                                st.active_rep = None;
+                                st.nodes.clear();
+                                st.refresh(store, None);
+                            }
+                            if ui.button("Export PGN").clicked() {
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .add_filter("PGN", &["pgn"])
+                                    .set_file_name(&format!("{}.pgn", rep.name.replace(' ', "_")))
+                                    .save_file()
+                                {
+                                    let pgn = export_repertoire_pgn(&rep, &st.nodes);
+                                    match std::fs::write(&path, pgn) {
+                                        Ok(()) => {
+                                            st.banner = Some((
+                                                true,
+                                                format!("Exported to {}", path.display()),
+                                            ))
+                                        }
+                                        Err(e) => st.banner = Some((false, e.to_string())),
+                                    }
+                                }
+                            }
+                            if ui.button("Import PGN").clicked() {
+                                st.show_import = !st.show_import;
+                            }
+                        });
+                    }
                 }
             });
 
-            if st.show_new {
+            if st.mode == RepMode::Build && st.show_new {
                 ui.add_space(6.0);
                 subtle_card_frame().show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
@@ -723,7 +1250,7 @@ pub fn render_repertoire_view(
                 });
             }
 
-            if st.show_import {
+            if st.mode == RepMode::Build && st.show_import {
                 if let Some(rep) = st.active_rep.clone() {
                     ui.add_space(6.0);
                     subtle_card_frame().show(ui, |ui| {
@@ -767,6 +1294,7 @@ pub fn render_repertoire_view(
                                             ),
                                         ));
                                         st.load_rep(store, rep.id);
+                                        st.reload_courses(store);
                                     }
                                     Err(e) => st.banner = Some((false, e.to_string())),
                                 }
@@ -780,9 +1308,97 @@ pub fn render_repertoire_view(
             }
         });
 
+    if st.mode == RepMode::Learn {
+        let line_nodes = st.current_line_nodes();
+        let total_user = line_nodes.iter().filter(|n| n.is_user_move).count();
+        let done_user = line_nodes
+            .iter()
+            .take(st.learn_step_idx.min(line_nodes.len()))
+            .filter(|n| n.is_user_move)
+            .count();
+        let frac = if total_user > 0 {
+            (done_user as f32 / total_user as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        egui::Panel::top("rep_learn_progress")
+            .frame(
+                egui::Frame::new()
+                    .fill(p.bg_base)
+                    .stroke(Stroke::NONE)
+                    .inner_margin(egui::Margin::symmetric(16, 4)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let bar_w = (ui.available_width() - 78.0).max(120.0);
+                    let (bar_r, _) =
+                        ui.allocate_exact_size(egui::vec2(bar_w, 8.0), egui::Sense::hover());
+                    let bp = ui.painter_at(bar_r);
+                    bp.rect_filled(bar_r, CornerRadius::same(4), p.bg_elevated);
+                    if frac > 0.0 {
+                        let fill_col = if st.learn_line_complete {
+                            p.green
+                        } else {
+                            p.accent
+                        };
+                        bp.rect_filled(
+                            egui::Rect::from_min_size(
+                                bar_r.min,
+                                egui::vec2((bar_r.width() * frac).max(8.0), bar_r.height()),
+                            ),
+                            CornerRadius::same(4),
+                            fill_col,
+                        );
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let gold = egui::Color32::from_rgb(0xF5, 0xB8, 0x2E);
+                        let streak_col = if st.learn_streak > 0 {
+                            gold
+                        } else {
+                            p.text_muted
+                        };
+                        egui::Frame::new()
+                            .fill(p.bg_surface)
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(egui::Margin::symmetric(9, 2))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                    let (dr, _) = ui.allocate_exact_size(
+                                        egui::vec2(8.0, 12.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    ui.painter().circle_filled(dr.center(), 3.2, streak_col);
+                                    ui.label(
+                                        RichText::new(format!("{}", st.learn_streak))
+                                            .monospace()
+                                            .color(if st.learn_streak > 0 {
+                                                p.text_primary
+                                            } else {
+                                                p.text_muted
+                                            })
+                                            .size(11.5)
+                                            .strong(),
+                                    );
+                                });
+                            });
+                    });
+                });
+            });
+    }
+
     let avail_after_top = ui.available_size();
     let target_board_w = (avail_after_top.y - 104.0).clamp(340.0, 1200.0) + 28.0;
-    let right_default = (avail_after_top.x - target_board_w).clamp(400.0, 860.0);
+    let right_default = if st.mode == RepMode::Learn {
+        400.0
+    } else {
+        (avail_after_top.x - target_board_w).clamp(400.0, 720.0)
+    };
+    let right_max = if st.mode == RepMode::Learn {
+        (avail_after_top.x * 0.44).clamp(380.0, 620.0)
+    } else {
+        760.0
+    };
 
     let build_fen = st
         .history
@@ -794,15 +1410,15 @@ pub fn render_repertoire_view(
 
     let mut pending_explorer_uci: Option<String> = None;
 
-    egui::Panel::right("rep_panel_v2")
+    egui::Panel::right("rep_panel_v3")
         .resizable(true)
         .default_size(right_default)
-        .min_size(360.0)
-        .max_size(980.0)
+        .min_size(340.0)
+        .max_size(right_max)
         .frame(
             egui::Frame::new()
-                .fill(BG_SURFACE)
-                .stroke(Stroke::new(1.0, BORDER))
+                .fill(p.bg_base)
+                .stroke(Stroke::NONE)
                 .inner_margin(egui::Margin::same(12)),
         )
         .show(ui, |ui| {
@@ -818,6 +1434,354 @@ pub fn render_repertoire_view(
             }
 
             match st.mode {
+                RepMode::Learn => {
+                    let line_names = st.current_line_names();
+                    let line_nodes = st.current_line_nodes();
+                    let active_step = line_nodes.get(st.learn_step_idx).cloned();
+                    let awaiting_user = st.learn_wrong.is_none()
+                        && !st.learn_line_complete
+                        && st.learn_opp_reply_at.is_none()
+                        && active_step.as_ref().map(|n| n.is_user_move).unwrap_or(false);
+                    let cur_course_name = st
+                        .current_course()
+                        .map(|c| c.name.clone())
+                        .unwrap_or_else(|| "Select course".to_string());
+                    let cur_course_side = st
+                        .current_course()
+                        .map(|c| {
+                            if c.color == "black" {
+                                "Playing as Black"
+                            } else {
+                                "Playing as White"
+                            }
+                        })
+                        .unwrap_or("Playing as White");
+                    let cur_var_name = line_names
+                        .get(st.learn_line_idx)
+                        .cloned()
+                        .unwrap_or_else(|| "Line".to_string());
+                    let cur_var_short = format!("#{}", st.learn_line_idx + 1);
+
+                    let card_h = ui.available_height().max(320.0);
+                    egui::Frame::new()
+                        .fill(p.bg_surface)
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(16))
+                        .inner_margin(egui::Margin::same(18))
+                        .show(ui, |ui| {
+                            ui.set_min_height((card_h - 36.0).max(260.0));
+
+                            // Header row: mode label + course selector + variation # selector
+                            let mut picked_course: Option<usize> = None;
+                            let mut picked_var: Option<usize> = None;
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                let mode_lbl = match st.learn_mode {
+                                    LearnMode::Guided => "Learn",
+                                    LearnMode::Drill => "Drill",
+                                };
+                                ui.label(
+                                    RichText::new(mode_lbl)
+                                        .color(p.text_muted)
+                                        .size(12.0)
+                                        .strong(),
+                                );
+                                egui::ComboBox::from_id_salt("learn_course_combo")
+                                    .width((ui.available_width() - 86.0).clamp(110.0, 260.0))
+                                    .selected_text(
+                                        RichText::new(&cur_course_name)
+                                            .color(p.text_primary)
+                                            .strong(),
+                                    )
+                                    .show_ui(ui, |ui| {
+                                        for (i, c) in st.courses.iter().enumerate() {
+                                            let tag = if c.color == "black" { "B" } else { "W" };
+                                            let lbl = format!("[{}] {}", tag, c.name);
+                                            if ui
+                                                .selectable_label(st.learn_course_idx == i, lbl)
+                                                .clicked()
+                                            {
+                                                picked_course = Some(i);
+                                            }
+                                        }
+                                    });
+                                egui::ComboBox::from_id_salt("learn_var_combo")
+                                    .width(56.0)
+                                    .selected_text(cur_var_short)
+                                    .show_ui(ui, |ui| {
+                                        for (i, vname) in line_names.iter().enumerate() {
+                                            let lbl = format!("#{} {}", i + 1, vname);
+                                            if ui
+                                                .selectable_label(st.learn_line_idx == i, lbl)
+                                                .clicked()
+                                            {
+                                                picked_var = Some(i);
+                                            }
+                                        }
+                                    });
+                            });
+                            if let Some(ci) = picked_course {
+                                st.learn_course_idx = ci;
+                                st.learn_line_idx = 0;
+                                st.start_learn_line(Some(Instant::now()));
+                                if st.learn_opp_reply_at.is_some() {
+                                    ctx.request_repaint_after(Duration::from_millis(60));
+                                }
+                            } else if let Some(vi) = picked_var {
+                                st.learn_line_idx = vi;
+                                st.start_learn_line(Some(Instant::now()));
+                                if st.learn_opp_reply_at.is_some() {
+                                    ctx.request_repaint_after(Duration::from_millis(60));
+                                }
+                            }
+
+                            ui.add_space(20.0);
+
+                            // High-contrast Coach Speech Bubble with piece avatar
+                            let (bubble_bg, bubble_fg, bubble_muted) = if p.is_light {
+                                (
+                                    egui::Color32::from_rgb(0x18, 0x1C, 0x24),
+                                    egui::Color32::from_rgb(0xF3, 0xF4, 0xF6),
+                                    egui::Color32::from_rgb(0xA1, 0xA8, 0xB8),
+                                )
+                            } else {
+                                (
+                                    egui::Color32::from_rgb(0xF3, 0xF4, 0xF6),
+                                    egui::Color32::from_rgb(0x14, 0x17, 0x1F),
+                                    egui::Color32::from_rgb(0x4B, 0x55, 0x63),
+                                )
+                            };
+
+                            ui.horizontal_top(|ui| {
+                                ui.spacing_mut().item_spacing.x = 12.0;
+                                let (av_rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(34.0, 34.0),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().circle_filled(av_rect.center(), 17.0, p.bg_elevated);
+                                let tex = pieces.get(Color::White, Role::Knight);
+                                let icon_r = av_rect.shrink(4.0);
+                                ui.painter().image(
+                                    tex.id(),
+                                    icon_r,
+                                    egui::Rect::from_min_max(
+                                        egui::pos2(0.0, 0.0),
+                                        egui::pos2(1.0, 1.0),
+                                    ),
+                                    egui::Color32::WHITE,
+                                );
+
+                                egui::Frame::new()
+                                    .fill(bubble_bg)
+                                    .stroke(Stroke::NONE)
+                                    .corner_radius(CornerRadius::same(14))
+                                    .inner_margin(egui::Margin::same(16))
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new(&st.learn_coach_msg)
+                                                .color(bubble_fg)
+                                                .size(14.0),
+                                        );
+
+                                        if st.learn_show_hint && awaiting_user {
+                                            if let Some(ref node) = active_step {
+                                                if let Some((from_sq, _)) =
+                                                    split_uci(&node.move_uci)
+                                                {
+                                                    ui.add_space(6.0);
+                                                    ui.label(
+                                                        RichText::new(format!(
+                                                            "Hint: move the piece highlighted on {}.",
+                                                            from_sq
+                                                        ))
+                                                        .color(bubble_muted)
+                                                        .size(12.0),
+                                                    );
+                                                }
+                                            }
+                                        }
+
+                                        if st.learn_show_move && awaiting_user {
+                                            if let Some(ref node) = active_step {
+                                                ui.add_space(6.0);
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "Recommended move: {}.",
+                                                        node.move_san
+                                                    ))
+                                                    .color(bubble_muted)
+                                                    .size(12.0)
+                                                    .strong(),
+                                                );
+                                            }
+                                        }
+
+                                        if st.learn_wrong.is_some() {
+                                            ui.add_space(12.0);
+                                            ui.horizontal(|ui| {
+                                                let try_btn = egui::Button::new(
+                                                    RichText::new("Try again")
+                                                        .color(egui::Color32::WHITE)
+                                                        .size(12.5)
+                                                        .strong(),
+                                                )
+                                                .fill(egui::Color32::from_rgb(0x23, 0x27, 0x33))
+                                                .corner_radius(CornerRadius::same(8))
+                                                .stroke(Stroke::NONE)
+                                                .min_size(egui::vec2(88.0, 30.0));
+                                                if ui
+                                                    .add(try_btn)
+                                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                    .clicked()
+                                                {
+                                                    st.retry_learn_move();
+                                                }
+                                                let show_btn = egui::Button::new(
+                                                    RichText::new("Show move")
+                                                        .color(bubble_muted)
+                                                        .size(12.0),
+                                                )
+                                                .frame(false);
+                                                if ui
+                                                    .add(show_btn)
+                                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                    .clicked()
+                                                {
+                                                    st.retry_learn_move();
+                                                    st.learn_show_move = true;
+                                                }
+                                            });
+                                        } else if st.learn_line_complete {
+                                            ui.add_space(12.0);
+                                            ui.horizontal_wrapped(|ui| {
+                                                if ui
+                                                    .add(primary_button("Next variation"))
+                                                    .clicked()
+                                                {
+                                                    st.next_learn_variation(Some(Instant::now()));
+                                                    if st.learn_opp_reply_at.is_some() {
+                                                        ctx.request_repaint_after(
+                                                            Duration::from_millis(60),
+                                                        );
+                                                    }
+                                                }
+                                                let replay_btn = egui::Button::new(
+                                                    RichText::new("Replay")
+                                                        .color(egui::Color32::WHITE)
+                                                        .size(12.5),
+                                                )
+                                                .fill(egui::Color32::from_rgb(0x23, 0x27, 0x33))
+                                                .corner_radius(CornerRadius::same(8))
+                                                .stroke(Stroke::NONE)
+                                                .min_size(egui::vec2(72.0, 30.0));
+                                                if ui
+                                                    .add(replay_btn)
+                                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                    .clicked()
+                                                {
+                                                    st.start_learn_line(Some(Instant::now()));
+                                                    if st.learn_opp_reply_at.is_some() {
+                                                        ctx.request_repaint_after(
+                                                            Duration::from_millis(60),
+                                                        );
+                                                    }
+                                                }
+                                            });
+                                        }
+                                    });
+                            });
+
+                            ui.add_space(18.0);
+
+                            // Subtle context line + moves played so far
+                            ui.label(
+                                RichText::new(format!("{}  |  {}", cur_var_name, cur_course_side))
+                                    .color(p.text_muted)
+                                    .size(11.5),
+                            );
+                            let strip = format_move_strip(&line_nodes, st.learn_step_idx);
+                            if !strip.is_empty() {
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new(strip)
+                                        .monospace()
+                                        .color(p.text_secondary)
+                                        .size(12.0),
+                                );
+                            }
+
+                            // Bottom control dock
+                            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    let mode_btn_lbl = match st.learn_mode {
+                                        LearnMode::Guided => "Mode: Learn",
+                                        LearnMode::Drill => "Mode: Drill",
+                                    };
+                                    if ui
+                                        .button(RichText::new(mode_btn_lbl).size(12.0))
+                                        .on_hover_text("Switch between guided Learn and memory Drill")
+                                        .clicked()
+                                    {
+                                        st.learn_mode = match st.learn_mode {
+                                            LearnMode::Guided => LearnMode::Drill,
+                                            LearnMode::Drill => LearnMode::Guided,
+                                        };
+                                        if awaiting_user {
+                                            st.learn_coach_msg = st.prompt_for_user_step(None);
+                                        }
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            awaiting_user,
+                                            egui::Button::new(RichText::new("Hint").size(12.0)),
+                                        )
+                                        .on_hover_text("Highlight the square of the piece to move")
+                                        .clicked()
+                                    {
+                                        st.learn_show_hint = true;
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            st.learn_step_idx > 0 || st.learn_wrong.is_some(),
+                                            egui::Button::new(RichText::new("Undo").size(12.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        st.undo_learn_step();
+                                    }
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui
+                                                .add_enabled(
+                                                    st.learn_wrong.is_none()
+                                                        && st.learn_step_idx < line_nodes.len(),
+                                                    egui::Button::new(">"),
+                                                )
+                                                .on_hover_text("Next move")
+                                                .clicked()
+                                            {
+                                                st.step_learn_next();
+                                            }
+                                            if ui
+                                                .add_enabled(
+                                                    st.learn_step_idx > 0
+                                                        || st.learn_wrong.is_some(),
+                                                    egui::Button::new("<"),
+                                                )
+                                                .on_hover_text("Previous move")
+                                                .clicked()
+                                            {
+                                                st.step_learn_prev();
+                                            }
+                                        },
+                                    );
+                                });
+                                ui.add_space(10.0);
+                            });
+                        });
+                }
                 RepMode::Library => {
                     let q_lower = st.lib_query.trim().to_ascii_lowercase();
                     let has_filter = !q_lower.is_empty()
@@ -1086,6 +2050,17 @@ pub fn render_repertoire_view(
                                     "black"
                                 };
                                 ui.horizontal_wrapped(|ui| {
+                                    if ui.add(primary_button("Play / Learn Line")).clicked() {
+                                        if st.launch_catalog_entry_learn(
+                                            store,
+                                            entry,
+                                            st.lib_import_color,
+                                            Some(Instant::now()),
+                                        ) && st.learn_opp_reply_at.is_some()
+                                        {
+                                            ctx.request_repaint_after(Duration::from_millis(60));
+                                        }
+                                    }
                                     if let Some(ref rep) = st.active_rep.clone() {
                                         if ui
                                             .button(format!("Add Line to '{}'", rep.name))
@@ -1523,7 +2498,17 @@ pub fn render_repertoire_view(
                                         "Practice All Lines".to_string()
                                     };
                                     if ui.add(primary_button(&train_lbl)).clicked() {
-                                        st.start_training(store, due_cnt == 0);
+                                        if let Some(rep_id) = st.active_rep.as_ref().map(|r| r.id) {
+                                            if st.launch_custom_rep_learn(
+                                                store,
+                                                rep_id,
+                                                true,
+                                                Some(Instant::now()),
+                                            ) && st.learn_opp_reply_at.is_some()
+                                            {
+                                                ctx.request_repaint_after(Duration::from_millis(60));
+                                            }
+                                        }
                                     }
                                     if gap_count > 0 {
                                         if ui.button(format!("Jump to Next Gap ({})", gap_count)).clicked() {
@@ -1644,181 +2629,138 @@ pub fn render_repertoire_view(
                             });
                         });
                 }
-                RepMode::Train => {
-                    let active_train = st.due_queue.get(st.train_idx).cloned();
-                    let acc = if st.train_practiced > 0 {
-                        ((st.train_correct as f64 / st.train_practiced as f64) * 100.0).round()
-                            as usize
-                    } else {
-                        0
-                    };
-                    let due_cnt = st.active_rep.as_ref().map(|r| r.due_count).unwrap_or(0);
-                    let (_, _, total_user, _) = st.mastery_stats();
-
-                    egui::ScrollArea::vertical()
-                        .id_salt("rep_train_scroll")
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            studio_card_elevated(p).show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    section_kicker(ui, p, "REPERTOIRE TRAINER");
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        let mut auto_n = st.train_auto_next;
-                                        if ui.checkbox(&mut auto_n, "Auto-next").changed() {
-                                            st.train_auto_next = auto_n;
-                                            if !auto_n {
-                                                st.train_pending_next_at = None;
-                                            }
-                                        }
-                                    });
-                                });
-                                ui.add_space(6.0);
-                                ui.horizontal(|ui| {
-                                    if ui
-                                        .selectable_label(!st.train_all_mode, format!("Due Only ({})", due_cnt))
-                                        .clicked()
-                                    {
-                                        st.start_training(store, false);
-                                    }
-                                    if ui
-                                        .selectable_label(st.train_all_mode, format!("Practice All ({})", total_user))
-                                        .clicked()
-                                    {
-                                        st.start_training(store, true);
-                                    }
-                                });
-                                ui.add_space(8.0);
-                                ui.columns(3, |cols| {
-                                    cols[0].vertical(|ui| {
-                                        section_kicker(ui, p, "STREAK");
-                                        ui.label(
-                                            display_text(format!("{}", st.train_streak), 24.0)
-                                                .color(if st.train_streak > 0 { p.green } else { p.text_primary })
-                                                .strong(),
-                                        );
-                                    });
-                                    cols[1].vertical(|ui| {
-                                        section_kicker(ui, p, "ACCURACY");
-                                        ui.label(
-                                            display_text(format!("{}%", acc), 24.0)
-                                                .color(p.text_primary)
-                                                .strong(),
-                                        );
-                                    });
-                                    cols[2].vertical(|ui| {
-                                        section_kicker(ui, p, "PROGRESS");
-                                        let prog_txt = if st.due_queue.is_empty() {
-                                            "Done".to_string()
-                                        } else {
-                                            format!("{}/{}", st.train_idx + 1, st.due_queue.len())
-                                        };
-                                        ui.label(display_text(prog_txt, 24.0).color(p.text_primary).strong());
-                                    });
-                                });
-                                if !st.due_queue.is_empty() {
-                                    ui.add_space(6.0);
-                                    let frac = st.train_idx as f32 / st.due_queue.len().max(1) as f32;
-                                    ui.add(egui::ProgressBar::new(frac));
-                                }
-                            });
-
-                            ui.add_space(8.0);
-                            studio_card_elevated(p).show(ui, |ui| {
-                                if let Some(ref node) = active_train {
-                                    let (prompt, prompt_col) = if st.train_answered == 1 {
-                                        (
-                                            format!("Correct! Prepared move: {}", node.move_san),
-                                            p.green,
-                                        )
-                                    } else if st.train_answered == 2 {
-                                        (
-                                            format!("Missed. Prepared move is {}", node.move_san),
-                                            p.accent,
-                                        )
-                                    } else {
-                                        (
-                                            format!(
-                                                "Your turn ({}). Play your prepared move.",
-                                                turn_color_str(&node.fen)
-                                            ),
-                                            p.text_primary,
-                                        )
-                                    };
-                                    ui.label(display_text(prompt, 15.0).color(prompt_col).strong());
-                                    if st.train_answered != 0 && !node.comment.is_empty() {
-                                        ui.add_space(4.0);
-                                        ui.label(RichText::new(&node.comment).color(p.text_secondary).size(12.5));
-                                    }
-
-                                    ui.add_space(8.0);
-                                    if st.train_answered == 0 {
-                                        ui.horizontal(|ui| {
-                                            if ui.button("Hint (Highlight Piece)").clicked() {
-                                                st.train_show_hint = true;
-                                            }
-                                            if ui.button("Peek Move").clicked() {
-                                                st.train_peek = true;
-                                            }
-                                        });
-                                    } else {
-                                        ui.label(
-                                            RichText::new("Rate recall (or press 1-4):")
-                                                .color(p.text_muted)
-                                                .size(11.5),
-                                        );
-                                        ui.add_space(4.0);
-                                        ui.horizontal_wrapped(|ui| {
-                                            for (r, lbl, col) in [
-                                                (1u8, "1 Again", ACCENT_RED),
-                                                (2, "2 Hard", egui::Color32::from_rgb(0xFB, 0x92, 0x3C)),
-                                                (3, "3 Good", GREEN),
-                                                (4, "4 Easy", INFO_BLUE),
-                                            ] {
-                                                if ui
-                                                    .button(RichText::new(lbl).color(col).strong())
-                                                    .clicked()
-                                                {
-                                                    st.apply_rating(store, r);
-                                                }
-                                            }
-                                        });
-                                    }
-                                } else {
-                                    ui.label(
-                                        display_text("Session Complete", 17.0)
-                                            .color(p.green)
-                                            .strong(),
-                                    );
-                                    ui.add_space(4.0);
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "Practiced {} moves ({}% accuracy, best streak {}).",
-                                            st.train_practiced, acc, st.train_best_streak
-                                        ))
-                                        .color(p.text_secondary)
-                                        .size(12.5),
-                                    );
-                                    ui.add_space(8.0);
-                                    ui.horizontal(|ui| {
-                                        if total_user > 0
-                                            && ui.add(primary_button("Practice All Again")).clicked()
-                                        {
-                                            st.start_training(store, true);
-                                        }
-                                        if ui.button("Back to Builder").clicked() {
-                                            st.mode = RepMode::Build;
-                                        }
-                                    });
-                                }
-                            });
-                        });
-                }
             }
         });
 
     egui::CentralPanel::default()
-        .frame(egui::Frame::new().fill(BG_BASE).inner_margin(egui::Margin::same(10)))
+        .frame(
+            egui::Frame::new()
+                .fill(p.bg_base)
+                .inner_margin(egui::Margin::same(10)),
+        )
         .show(ui, |ui| match st.mode {
+            RepMode::Learn => {
+                let line_nodes = st.current_line_nodes();
+                let active_step = line_nodes.get(st.learn_step_idx).cloned();
+                let (display_fen, display_last) = st.current_learn_fen_and_last();
+                let orientation = st
+                    .current_course()
+                    .map(|c| {
+                        if c.color == "black" {
+                            Color::Black
+                        } else {
+                            Color::White
+                        }
+                    })
+                    .unwrap_or(Color::White);
+                let course_name = st
+                    .current_course()
+                    .map(|c| c.name.clone())
+                    .unwrap_or_else(|| "Opening Trainer".to_string());
+                let grade_badge = st.learn_wrong.as_ref().map(|w| (w.to, "wrong"));
+                let mut highlights = Vec::new();
+                let mut arrows = Vec::new();
+                if st.learn_wrong.is_none() && !st.learn_line_complete {
+                    if let Some(ref node) = active_step {
+                        if node.is_user_move {
+                            if st.learn_show_hint {
+                                if let Some((from_sq, _)) = split_uci(&node.move_uci) {
+                                    highlights.push((from_sq, square_highlight_color("hint")));
+                                }
+                            }
+                            if st.learn_show_move {
+                                if let Some(a) =
+                                    BoardArrow::from_uci(&node.move_uci, green_arrow_color())
+                                {
+                                    arrows.push(a);
+                                }
+                            }
+                        }
+                    }
+                }
+                let can_move = st.learn_wrong.is_none()
+                    && !st.learn_line_complete
+                    && st.learn_opp_reply_at.is_none()
+                    && active_step.as_ref().map(|n| n.is_user_move).unwrap_or(false);
+                let props = BoardProps {
+                    id_salt: "repertoire_learn_board",
+                    fen: &display_fen,
+                    orientation,
+                    theme: board_theme,
+                    last_move: display_last,
+                    highlights: &highlights,
+                    arrows: &arrows,
+                    eval_cp: None,
+                    eval_mate: None,
+                    show_eval_bar: false,
+                    grade_badge,
+                    white_player: PlayerStrip {
+                        name: if orientation == Color::White {
+                            &course_name
+                        } else {
+                            "Opponent"
+                        },
+                        elo: None,
+                        clock: None,
+                        accuracy: None,
+                        color: Color::White,
+                    },
+                    black_player: PlayerStrip {
+                        name: if orientation == Color::Black {
+                            &course_name
+                        } else {
+                            "Opponent"
+                        },
+                        elo: None,
+                        clock: None,
+                        accuracy: None,
+                        color: Color::Black,
+                    },
+                    can_move,
+                    is_exploring: false,
+                    can_prev: st.learn_step_idx > 0 || st.learn_wrong.is_some(),
+                    can_next: st.learn_wrong.is_none() && st.learn_step_idx < line_nodes.len(),
+                    show_autoplay: false,
+                    is_playing: false,
+                    autoplay_speed_label: None,
+                    max_board_size: 1200.0,
+                };
+                let act = render_board_stage(ui, pieces, &props, &mut st.board);
+                if act.first {
+                    st.start_learn_line(Some(Instant::now()));
+                    if st.learn_opp_reply_at.is_some() {
+                        ctx.request_repaint_after(Duration::from_millis(60));
+                    }
+                } else if act.prev {
+                    st.step_learn_prev();
+                } else if act.next {
+                    st.step_learn_next();
+                }
+                if let Some(pm) = act.user_move {
+                    let expected_san = active_step.as_ref().map(|n| n.move_san.clone());
+                    match st.submit_learn_move(
+                        store,
+                        pm.from,
+                        pm.to,
+                        pm.promotion,
+                        Instant::now(),
+                    ) {
+                        Some(true) => {
+                            audio.play_san(expected_san.as_deref());
+                            if st.learn_line_complete {
+                                audio.play(SoundKind::Correct);
+                            }
+                            if st.learn_opp_reply_at.is_some() {
+                                ctx.request_repaint_after(Duration::from_millis(60));
+                            }
+                        }
+                        Some(false) => {
+                            audio.play(SoundKind::Wrong);
+                        }
+                        None => {}
+                    }
+                }
+            }
             RepMode::Library => {
                 let entry_ref = st.lib_selected_idx.and_then(|i| catalog.get(i));
                 let disp = st
@@ -1900,21 +2842,7 @@ pub fn render_repertoire_view(
                     st.lib_import_color = !st.lib_import_color;
                 }
             }
-            RepMode::Build | RepMode::Train => {
-                let active_train = if st.mode == RepMode::Train {
-                    st.due_queue.get(st.train_idx).cloned()
-                } else {
-                    None
-                };
-                let display_fen = active_train
-                    .as_ref()
-                    .map(|n| n.fen.clone())
-                    .unwrap_or_else(|| build_fen.clone());
-                let display_last = if st.mode == RepMode::Train {
-                    None
-                } else {
-                    build_last
-                };
+            RepMode::Build => {
                 let orientation = st
                     .active_rep
                     .as_ref()
@@ -1926,22 +2854,6 @@ pub fn render_repertoire_view(
                         }
                     })
                     .unwrap_or(Color::White);
-                let mut highlights = Vec::new();
-                let mut arrows = Vec::new();
-                if st.mode == RepMode::Train {
-                    if let Some(ref node) = active_train {
-                        if st.train_show_hint && st.train_answered == 0 {
-                            if let Some((from, _)) = split_uci(&node.move_uci) {
-                                highlights.push((from, square_highlight_color("hint")));
-                            }
-                        }
-                        if st.train_peek || st.train_answered == 2 {
-                            if let Some(a) = BoardArrow::from_uci(&node.move_uci, green_arrow_color()) {
-                                arrows.push(a);
-                            }
-                        }
-                    }
-                }
                 let rep_name = st
                     .active_rep
                     .as_ref()
@@ -1949,12 +2861,12 @@ pub fn render_repertoire_view(
                     .unwrap_or_else(|| "Repertoire".to_string());
                 let props = BoardProps {
                     id_salt: "repertoire_board",
-                    fen: &display_fen,
+                    fen: &build_fen,
                     orientation,
                     theme: board_theme,
-                    last_move: display_last,
-                    highlights: &highlights,
-                    arrows: &arrows,
+                    last_move: build_last,
+                    highlights: &[],
+                    arrows: &[],
                     eval_cp: None,
                     eval_mate: None,
                     show_eval_bar: false,
@@ -1981,12 +2893,10 @@ pub fn render_repertoire_view(
                         accuracy: None,
                         color: Color::Black,
                     },
-                    can_move: st.active_rep.is_some()
-                        && (st.mode == RepMode::Build
-                            || (active_train.is_some() && st.train_answered == 0)),
+                    can_move: st.active_rep.is_some(),
                     is_exploring: false,
-                    can_prev: st.mode == RepMode::Build && st.hist_idx > 0,
-                    can_next: st.mode == RepMode::Build && st.hist_idx + 1 < st.history.len(),
+                    can_prev: st.hist_idx > 0,
+                    can_next: st.hist_idx + 1 < st.history.len(),
                     show_autoplay: false,
                     is_playing: false,
                     autoplay_speed_label: None,
@@ -2004,94 +2914,44 @@ pub fn render_repertoire_view(
                 }
 
                 if let Some(pm) = b_actions.user_move {
-                    if st.mode == RepMode::Build {
-                        if let (Some(rep), Ok(board)) =
-                            (st.active_rep.clone(), parse_fen(&build_fen))
-                        {
-                            if let Some(mv) = find_legal_move(&board, pm.from, pm.to, pm.promotion)
-                            {
-                                let uci = mv.to_uci(CastlingMode::Standard).to_string();
-                                match add_repertoire_move(
-                                    store,
-                                    rep.id,
-                                    &build_fen,
-                                    &uci,
-                                    &st.comment_draft,
-                                ) {
-                                    Ok((node, _)) => {
-                                        audio.play_san(Some(&node.move_san));
-                                        st.comment_draft.clear();
-                                        let last_mv = split_uci(&node.move_uci);
-                                        let next_fen = node.next_fen.clone();
-                                        if let Some(slot) =
-                                            st.nodes.iter_mut().find(|n| n.id == node.id)
-                                        {
-                                            *slot = node;
-                                        } else {
-                                            st.nodes.push(node);
-                                        }
-                                        if let Ok(Some(updated_rep)) = store.get_repertoire(rep.id)
-                                        {
-                                            if let Some(rslot) =
-                                                st.reps.iter_mut().find(|r| r.id == updated_rep.id)
-                                            {
-                                                *rslot = updated_rep.clone();
-                                            }
-                                            st.active_rep = Some(updated_rep);
-                                        }
-                                        st.history.truncate(st.hist_idx + 1);
-                                        st.history.push(HistEntry {
-                                            fen: next_fen,
-                                            last_move: last_mv,
-                                        });
-                                        st.hist_idx = st.history.len() - 1;
-                                    }
-                                    Err(e) => st.banner = Some((false, e.to_string())),
-                                }
-                            }
-                        }
-                    } else if let Some(ref node) = active_train {
-                        let Ok(board) = parse_fen(&node.fen) else {
-                            return;
-                        };
+                    if let (Some(rep), Ok(board)) = (st.active_rep.clone(), parse_fen(&build_fen)) {
                         if let Some(mv) = find_legal_move(&board, pm.from, pm.to, pm.promotion) {
-                            let played_uci = mv.to_uci(CastlingMode::Standard).to_string();
-                            st.train_practiced += 1;
-                            st.train_show_hint = false;
-                            st.train_peek = false;
-                            if played_uci == node.move_uci
-                                || played_uci[..4]
-                                    == node.move_uci[..4.min(node.move_uci.len())]
-                            {
-                                audio.play(crate::audio::SoundKind::Correct);
-                                st.train_answered = 1;
-                                st.train_correct += 1;
-                                st.train_streak += 1;
-                                if st.train_streak > st.train_best_streak {
-                                    st.train_best_streak = st.train_streak;
+                            let uci = mv.to_uci(CastlingMode::Standard).to_string();
+                            match add_repertoire_move(
+                                store,
+                                rep.id,
+                                &build_fen,
+                                &uci,
+                                &st.comment_draft,
+                            ) {
+                                Ok((node, _)) => {
+                                    audio.play_san(Some(&node.move_san));
+                                    st.comment_draft.clear();
+                                    let last_mv = split_uci(&node.move_uci);
+                                    let next_fen = node.next_fen.clone();
+                                    if let Some(slot) =
+                                        st.nodes.iter_mut().find(|n| n.id == node.id)
+                                    {
+                                        *slot = node;
+                                    } else {
+                                        st.nodes.push(node);
+                                    }
+                                    if let Ok(Some(updated_rep)) = store.get_repertoire(rep.id) {
+                                        if let Some(rslot) =
+                                            st.reps.iter_mut().find(|r| r.id == updated_rep.id)
+                                        {
+                                            *rslot = updated_rep.clone();
+                                        }
+                                        st.active_rep = Some(updated_rep);
+                                    }
+                                    st.history.truncate(st.hist_idx + 1);
+                                    st.history.push(HistEntry {
+                                        fen: next_fen,
+                                        last_move: last_mv,
+                                    });
+                                    st.hist_idx = st.history.len() - 1;
                                 }
-                                if st.train_auto_next {
-                                    st.train_pending_next_at =
-                                        Some(Instant::now() + Duration::from_millis(650));
-                                    ctx.request_repaint_after(Duration::from_millis(80));
-                                }
-                                st.banner = Some((
-                                    true,
-                                    format!("Correct: {}.", node.move_san),
-                                ));
-                            } else {
-                                audio.play(crate::audio::SoundKind::Wrong);
-                                st.train_answered = 2;
-                                st.train_wrong += 1;
-                                st.train_streak = 0;
-                                st.train_pending_next_at = None;
-                                st.banner = Some((
-                                    false,
-                                    format!(
-                                        "Expected {}. Rate recall (1-4) to schedule it.",
-                                        node.move_san
-                                    ),
-                                ));
+                                Err(e) => st.banner = Some((false, e.to_string())),
                             }
                         }
                     }
@@ -2126,5 +2986,120 @@ pub fn render_repertoire_view(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn learn_caro_kann_opponent_auto_reply_and_move_flow() {
+        let store = Store::open_in_memory().expect("in-memory store");
+        let mut st = RepertoireViewState::default();
+        assert_eq!(st.mode, RepMode::Learn);
+
+        st.refresh(&store, None);
+        assert!(!st.courses.is_empty());
+        assert_eq!(st.courses[0].id, "caro_kann");
+        assert!(st.learn_opp_reply_at.is_some());
+
+        let t0 = Instant::now();
+        st.learn_opp_reply_at = Some(t0 + Duration::from_millis(360));
+        let (early_san, early_wait) = st.poll_learn_opponent(t0 + Duration::from_millis(100));
+        assert!(early_san.is_none());
+        assert!(early_wait.is_some());
+
+        let (played_san, _) = st.poll_learn_opponent(t0 + Duration::from_millis(400));
+        assert_eq!(played_san.as_deref(), Some("e4"));
+        assert_eq!(st.learn_step_idx, 1);
+        assert!(st.learn_opp_reply_at.is_none());
+
+        // Wrong legal move (...e5 instead of ...c6)
+        let wrong = st.submit_learn_move(&store, Square::E7, Square::E5, None, t0);
+        assert_eq!(wrong, Some(false));
+        assert_eq!(st.learn_streak, 0);
+        let wm = st.learn_wrong.as_ref().expect("wrong state set");
+        assert_eq!(wm.to, Square::E5);
+        assert_eq!(wm.expected_san, "c6");
+
+        // Retry snaps back cleanly
+        st.retry_learn_move();
+        assert!(st.learn_wrong.is_none());
+        assert_eq!(st.learn_step_idx, 1);
+
+        // Correct move (...c6) increments streak, updates SRS, and arms opponent 2. d4
+        let ok = st.submit_learn_move(
+            &store,
+            Square::C7,
+            Square::C6,
+            None,
+            t0 + Duration::from_millis(500),
+        );
+        assert_eq!(ok, Some(true));
+        assert_eq!(st.learn_streak, 1);
+        assert_eq!(st.learn_step_idx, 2);
+        assert!(st.learn_opp_reply_at.is_some());
+
+        let srs = store.list_opening_srs("caro_kann").expect("srs map");
+        assert!(!srs.is_empty());
+    }
+
+    #[test]
+    fn learn_undo_and_line_completion() {
+        let store = Store::open_in_memory().expect("in-memory store");
+        let mut st = RepertoireViewState::default();
+        st.refresh(&store, None);
+
+        let mut now = Instant::now();
+        let line = st.current_line_nodes();
+        assert!(!line.is_empty());
+
+        for node in &line {
+            if !node.is_user_move {
+                if st.learn_opp_reply_at.is_some() {
+                    now += Duration::from_millis(500);
+                    let _ = st.poll_learn_opponent(now);
+                }
+            } else {
+                let (from, to) = split_uci(&node.move_uci).expect("valid uci");
+                let res = st.submit_learn_move(&store, from, to, None, now);
+                assert_eq!(res, Some(true));
+            }
+        }
+        assert!(st.learn_line_complete);
+
+        st.undo_learn_step();
+        assert!(!st.learn_line_complete);
+        assert!(st.learn_step_idx < line.len());
+
+        let prev_line_idx = st.learn_line_idx;
+        st.next_learn_variation(Some(now));
+        assert_ne!(st.learn_line_idx, prev_line_idx);
+        assert_eq!(st.learn_step_idx, 0);
+        assert!(!st.learn_line_complete);
+    }
+
+    #[test]
+    fn catalog_entry_launches_playable_course() {
+        let store = Store::open_in_memory().expect("in-memory store");
+        let mut st = RepertoireViewState::default();
+        st.refresh(&store, None);
+
+        let entry = opening_catalog()
+            .iter()
+            .find(|e| e.pgn.starts_with("1. e4"))
+            .expect("catalog opening");
+        let now = Instant::now();
+        assert!(st.launch_catalog_entry_learn(&store, entry, Color::White, Some(now)));
+        assert_eq!(st.mode, RepMode::Learn);
+        let course = st.current_course().expect("active course");
+        assert_eq!(course.name, entry.name);
+        assert!(!course.nodes.is_empty());
+        assert_eq!(course.nodes[0].move_san, "e4");
+        assert!(course.nodes[0].is_user_move);
+
+        let (from, to) = split_uci(&course.nodes[0].move_uci).expect("uci");
+        assert_eq!(st.submit_learn_move(&store, from, to, None, now), Some(true));
     }
 }
