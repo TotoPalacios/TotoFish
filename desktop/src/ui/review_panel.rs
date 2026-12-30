@@ -38,6 +38,7 @@ pub struct ReviewPanelState {
     tb_rx: Receiver<(String, TablebaseResponse)>,
     pub export_status: Option<String>,
     pub selected_grade_filter: Option<String>,
+    last_scrolled_ply: usize,
 }
 
 impl Default for ReviewPanelState {
@@ -53,6 +54,7 @@ impl Default for ReviewPanelState {
             tb_rx,
             export_status: None,
             selected_grade_filter: None,
+            last_scrolled_ply: usize::MAX,
         }
     }
 }
@@ -332,7 +334,7 @@ fn render_review_tab(
         }
 
         // scrollable move table (two columns per move number)
-        render_move_table_reviewed(ui, &review.moves, props.current_ply, actions);
+        render_move_table_reviewed(ui, &review.moves, props.current_ply, &mut st.last_scrolled_ply, actions);
     } else if !props.base_moves.is_empty() {
         let p = palette(ui.ctx());
         studio_card_elevated(p).show(ui, |ui| {
@@ -343,7 +345,7 @@ fn render_review_tab(
             );
         });
         ui.add_space(6.0);
-        render_move_table_base(ui, props.base_moves, props.current_ply, actions);
+        render_move_table_base(ui, props.base_moves, props.current_ply, &mut st.last_scrolled_ply, actions);
     } else {
         let p = palette(ui.ctx());
         ui.label(
@@ -536,8 +538,10 @@ fn render_move_table_reviewed(
     ui: &mut Ui,
     moves: &[MoveReview],
     current_ply: usize,
+    last_scrolled_ply: &mut usize,
     actions: &mut ReviewPanelActions,
 ) {
+    let should_scroll = *last_scrolled_ply != current_ply;
     egui::ScrollArea::vertical()
         .id_salt("reviewed_moves_scroll")
         .auto_shrink([false, false])
@@ -556,20 +560,24 @@ fn render_move_table_reviewed(
                                 .size(11.0),
                         ),
                     );
-                    render_move_cell(ui, w, current_ply == w.ply, actions);
+                    render_move_cell(ui, w, current_ply == w.ply, should_scroll, actions);
                     if let Some(bm) = b {
-                        render_move_cell(ui, bm, current_ply == bm.ply, actions);
+                        render_move_cell(ui, bm, current_ply == bm.ply, should_scroll, actions);
                     }
                 });
                 i += if b.is_some() { 2 } else { 1 };
             }
         });
+    if should_scroll {
+        *last_scrolled_ply = current_ply;
+    }
 }
 
 fn render_move_cell(
     ui: &mut Ui,
     mv: &MoveReview,
     active: bool,
+    should_scroll: bool,
     actions: &mut ReviewPanelActions,
 ) {
     let meta = grade_meta(&mv.classification);
@@ -599,7 +607,11 @@ fn render_move_cell(
         } else {
             egui::Color32::TRANSPARENT
         });
-    if ui.add(btn).clicked() {
+    let resp = ui.add(btn);
+    if active && should_scroll {
+        resp.scroll_to_me(Some(egui::Align::Center));
+    }
+    if resp.clicked() {
         actions.select_ply = Some(mv.ply);
     }
 }
@@ -608,8 +620,10 @@ fn render_move_table_base(
     ui: &mut Ui,
     moves: &[BaseMove],
     current_ply: usize,
+    last_scrolled_ply: &mut usize,
     actions: &mut ReviewPanelActions,
 ) {
+    let should_scroll = *last_scrolled_ply != current_ply;
     egui::ScrollArea::vertical()
         .id_salt("base_moves_scroll")
         .auto_shrink([false, false])
@@ -643,7 +657,11 @@ fn render_move_table_base(
                             } else {
                                 egui::Color32::TRANSPARENT
                             });
-                        if ui.add(btn).clicked() {
+                        let resp = ui.add(btn);
+                        if active && should_scroll {
+                            resp.scroll_to_me(Some(egui::Align::Center));
+                        }
+                        if resp.clicked() {
                             actions.select_ply = Some(mv.ply);
                         }
                     }
@@ -651,6 +669,9 @@ fn render_move_table_base(
                 i += if b.is_some() { 2 } else { 1 };
             }
         });
+    if should_scroll {
+        *last_scrolled_ply = current_ply;
+    }
 }
 
 fn render_summary_tab(

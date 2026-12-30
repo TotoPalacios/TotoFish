@@ -274,6 +274,59 @@ impl DrillsViewState {
         }
     }
 
+    pub fn set_auto_advance(&mut self, enabled: bool) {
+        self.auto_advance = enabled;
+        if !enabled {
+            self.pending_advance_at = None;
+        }
+    }
+
+    pub fn schedule_auto_advance(&mut self, now: Instant) -> bool {
+        if self.sub_tab == DrillsSubTab::Srs
+            && self.auto_advance
+            && self.srs_index + 1 < self.drills.len()
+        {
+            self.pending_advance_at = Some(now + std::time::Duration::from_millis(650));
+            true
+        } else {
+            self.pending_advance_at = None;
+            false
+        }
+    }
+
+    pub fn advance_next_srs_drill(&mut self) -> bool {
+        self.pending_advance_at = None;
+        if self.sub_tab == DrillsSubTab::Srs && self.srs_index + 1 < self.drills.len() {
+            self.srs_index += 1;
+            self.sync_active_drill();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn jump_srs_drill(&mut self, target: usize) {
+        self.pending_advance_at = None;
+        if self.sub_tab == DrillsSubTab::Srs && !self.drills.is_empty() {
+            self.srs_index = target.min(self.drills.len() - 1);
+            self.sync_active_drill();
+        }
+    }
+
+    pub fn poll_auto_advance(&mut self, now: Instant) -> Option<std::time::Duration> {
+        let at = self.pending_advance_at?;
+        if !self.auto_advance || self.sub_tab != DrillsSubTab::Srs {
+            self.pending_advance_at = None;
+            return None;
+        }
+        if now >= at {
+            self.advance_next_srs_drill();
+            None
+        } else {
+            Some(at.saturating_duration_since(now))
+        }
+    }
+
     fn record_attempt(&mut self, store: &Store, solved: bool) {
         let Some(drill) = self.current_drill().cloned() else {
             return;
@@ -314,8 +367,6 @@ impl DrillsViewState {
                     self.reload_cycles(store);
                 }
             }
-        } else if self.auto_advance && solved && self.srs_index + 1 < self.drills.len() {
-            self.pending_advance_at = Some(Instant::now() + std::time::Duration::from_millis(650));
         }
     }
 }
@@ -340,15 +391,9 @@ pub fn render_drills_view(
     if !st.loaded {
         st.load_all(store);
     }
-    if let Some(at) = st.pending_advance_at {
-        if Instant::now() >= at {
-            st.pending_advance_at = None;
-            if st.srs_index + 1 < st.drills.len() {
-                st.srs_index += 1;
-            }
-        } else {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
-        }
+    if let Some(remaining) = st.poll_auto_advance(Instant::now()) {
+        ui.ctx()
+            .request_repaint_after(remaining.min(std::time::Duration::from_millis(100)));
     }
 
     let mut actions = DrillsActions::default();
@@ -847,7 +892,10 @@ fn render_puzzle_workspace(
                                 let prev_due = st.due_only;
                                 let prev_tag = st.tag_filter.clone();
                                 ui.checkbox(&mut st.due_only, "Due only");
-                                ui.checkbox(&mut st.auto_advance, "Auto-next");
+                                let mut auto_next = st.auto_advance;
+                                if ui.checkbox(&mut auto_next, "Auto-next").changed() {
+                                    st.set_auto_advance(auto_next);
+                                }
                                 egui::ComboBox::from_id_salt("drill_tag_filter")
                                     .selected_text(if st.tag_filter.is_empty() {
                                         "All motifs".to_string()
@@ -942,7 +990,7 @@ fn render_puzzle_workspace(
                                         )
                                         .clicked()
                                     {
-                                        st.srs_index += 1;
+                                        st.advance_next_srs_drill();
                                     }
                                 });
                                 ui.horizontal(|ui| {
@@ -1237,13 +1285,13 @@ fn render_puzzle_workspace(
             };
             let b_act = render_board_stage(ui, pieces, &props, &mut st.drill_board);
             if b_act.first && st.sub_tab == DrillsSubTab::Srs {
-                st.srs_index = 0;
+                st.jump_srs_drill(0);
             } else if b_act.prev && st.sub_tab == DrillsSubTab::Srs && st.srs_index > 0 {
-                st.srs_index -= 1;
-            } else if b_act.next && st.sub_tab == DrillsSubTab::Srs && st.srs_index + 1 < st.drills.len() {
-                st.srs_index += 1;
+                st.jump_srs_drill(st.srs_index - 1);
+            } else if b_act.next && st.sub_tab == DrillsSubTab::Srs {
+                st.advance_next_srs_drill();
             } else if b_act.last && st.sub_tab == DrillsSubTab::Srs {
-                st.srs_index = st.drills.len().saturating_sub(1);
+                st.jump_srs_drill(st.drills.len().saturating_sub(1));
             }
 
             if let Some(pm) = b_act.user_move {
@@ -1288,14 +1336,23 @@ fn render_puzzle_workspace(
                                 if finished {
                                     audio.play(SoundKind::Correct);
                                     st.drill_solved = true;
-                                    st.drill_banner = Some((
-                                        1,
-                                        format!(
-                                            "Correct. Best move was {}.",
-                                            d.best_san.as_deref().unwrap_or(expected_uci)
-                                        ),
-                                    ));
+                                    let best_txt = d.best_san.as_deref().unwrap_or(expected_uci);
                                     st.record_attempt(store, !st.drill_failed_once);
+                                    let is_last = st.sub_tab == DrillsSubTab::Srs
+                                        && st.srs_index + 1 >= st.drills.len();
+                                    let banner = if is_last {
+                                        format!("Correct ({}). Queue complete.", best_txt)
+                                    } else {
+                                        format!("Correct. Best move was {}.", best_txt)
+                                    };
+                                    st.drill_banner = Some((1, banner));
+                                    // Schedule auto-advance even if the user missed once before solving,
+                                    // and wake egui's reactive loop immediately so the timer fires without mouse input.
+                                    if st.schedule_auto_advance(Instant::now()) {
+                                        ui.ctx().request_repaint_after(
+                                            std::time::Duration::from_millis(80),
+                                        );
+                                    }
                                 } else {
                                     audio.play_san(Some(&san));
                                     st.drill_banner =
@@ -1314,4 +1371,79 @@ fn render_puzzle_workspace(
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn sample_drill(id: i64) -> DrillItem {
+        DrillItem {
+            id,
+            game_id: 1,
+            ply: id as usize,
+            fen: STARTING_FEN.to_string(),
+            solution_uci: "e2e4".to_string(),
+            solution_pv: vec!["e2e4".to_string()],
+            pv_gap_win: Some(20.0),
+            tactical_tags: vec![],
+            due_at: None,
+            interval_days: 1.0,
+            ease_factor: 2.5,
+            reps: 0,
+            lapses: 0,
+            player_color: Some("white".to_string()),
+            played_uci: Some("a2a3".to_string()),
+            played_san: Some("a3".to_string()),
+            best_san: Some("e4".to_string()),
+            classification: Some("blunder".to_string()),
+            headline: None,
+            last_reviewed_at: None,
+            created_at: String::new(),
+            white_player: None,
+            black_player: None,
+            opening_name: None,
+            eco: None,
+            played_at: None,
+        }
+    }
+
+    #[test]
+    fn auto_next_fires_cancels_and_handles_end_of_queue() {
+        let mut st = DrillsViewState::new(&EngineSettings::default());
+        st.drills = vec![sample_drill(1), sample_drill(2)];
+        st.sync_active_drill();
+
+        let t0 = Instant::now();
+        assert!(st.schedule_auto_advance(t0));
+        assert!(st.poll_auto_advance(t0 + Duration::from_millis(200)).is_some());
+        assert_eq!(st.srs_index, 0);
+
+        // Timer fires and transitions via the same path as manual Next
+        assert!(st.poll_auto_advance(t0 + Duration::from_millis(700)).is_none());
+        assert_eq!(st.srs_index, 1);
+        assert_eq!(st.active_drill_id, Some(2));
+        assert!(st.pending_advance_at.is_none());
+
+        // End of queue does not schedule or panic
+        assert!(!st.schedule_auto_advance(t0));
+        assert!(!st.advance_next_srs_drill());
+        assert_eq!(st.srs_index, 1);
+
+        // Toggling Auto-next off cancels any pending timer
+        st.jump_srs_drill(0);
+        assert!(st.schedule_auto_advance(t0));
+        st.set_auto_advance(false);
+        assert!(st.pending_advance_at.is_none());
+        assert!(st.poll_auto_advance(t0 + Duration::from_secs(2)).is_none());
+        assert_eq!(st.srs_index, 0);
+
+        // Manual Next cancels pending timer (no double-advance)
+        st.set_auto_advance(true);
+        assert!(st.schedule_auto_advance(t0));
+        assert!(st.advance_next_srs_drill());
+        assert_eq!(st.srs_index, 1);
+        assert!(st.pending_advance_at.is_none());
+    }
 }

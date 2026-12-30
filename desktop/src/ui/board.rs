@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use egui::{
     Align2, Color32, CornerRadius, FontId, Id, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui,
@@ -15,6 +16,30 @@ use crate::ui::pieces::PieceTextures;
 use crate::ui::theme::{
     board_colors, grade_meta, ACCENT_RED, BORDER, GREEN, INFO_BLUE, TEXT_PRIMARY,
 };
+
+const WHEEL_STEP_THRESHOLD: f32 = 24.0;
+const WHEEL_COOLDOWN_MS: u64 = 35;
+
+/// Normalizes notched mouse wheels and high-resolution trackpad deltas into at most one move step.
+/// Positive `delta_y` (scroll up) returns `-1` (previous move); negative returns `+1` (next move).
+pub fn consume_wheel_delta(accum: &mut f32, delta_y: f32) -> i32 {
+    if delta_y == 0.0 || !delta_y.is_finite() {
+        return 0;
+    }
+    if *accum != 0.0 && accum.signum() != delta_y.signum() {
+        *accum = 0.0;
+    }
+    *accum += delta_y;
+    if *accum >= WHEEL_STEP_THRESHOLD {
+        *accum = 0.0;
+        -1
+    } else if *accum <= -WHEEL_STEP_THRESHOLD {
+        *accum = 0.0;
+        1
+    } else {
+        0
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct PlayerStrip<'a> {
@@ -56,6 +81,8 @@ pub struct BoardInteraction {
     pub user_arrows: Vec<(Square, Square)>,
     pub pending_promo: Option<(Square, Square)>,
     pub last_fen: String,
+    pub wheel_accum: f32,
+    pub wheel_last_step: Option<Instant>,
 }
 
 impl BoardInteraction {
@@ -820,6 +847,45 @@ pub fn render_board_stage(
         });
     });
 
+    // Scoped mouse wheel move navigation over the board + transport controls.
+    // Scroll up (+delta_y) -> previous move; scroll down (-delta_y) -> next move.
+    if (props.can_prev || props.can_next) && state.pending_promo.is_none() {
+        let stage_rect = ui.min_rect();
+        let hovering_stage = ui
+            .ctx()
+            .input(|i| i.pointer.hover_pos())
+            .map(|pos| stage_rect.contains(pos))
+            .unwrap_or(false);
+        if hovering_stage {
+            let delta_y = ui.ctx().input(|i| i.smooth_scroll_delta.y);
+            if delta_y != 0.0 {
+                // Consume scroll delta so parent ScrollAreas do not scroll while stepping moves.
+                ui.ctx().input_mut(|i| {
+                    i.smooth_scroll_delta.y = 0.0;
+                });
+                let now = Instant::now();
+                let ready = state
+                    .wheel_last_step
+                    .map(|t| now.saturating_duration_since(t) >= Duration::from_millis(WHEEL_COOLDOWN_MS))
+                    .unwrap_or(true);
+                if ready {
+                    let step = consume_wheel_delta(&mut state.wheel_accum, delta_y);
+                    if step < 0 {
+                        if props.can_prev {
+                            actions.prev = true;
+                            state.wheel_last_step = Some(now);
+                        }
+                    } else if step > 0 && props.can_next {
+                        actions.next = true;
+                        state.wheel_last_step = Some(now);
+                    }
+                }
+            }
+        } else {
+            state.wheel_accum = 0.0;
+        }
+    }
+
     actions
 }
 
@@ -846,5 +912,33 @@ pub fn square_highlight_color(style: &str) -> Color32 {
         "blue" => Color32::from_rgba_unmultiplied(INFO_BLUE.r(), INFO_BLUE.g(), INFO_BLUE.b(), 90),
         "amber" => Color32::from_rgba_unmultiplied(0xF5, 0x9E, 0x0B, 90),
         _ => Color32::from_rgba_unmultiplied(ACCENT_RED.r(), ACCENT_RED.g(), ACCENT_RED.b(), 92),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wheel_delta_normalizes_notches_trackpads_and_reversals() {
+        let mut acc = 0.0;
+        // Notched mouse wheel up -> previous move (-1)
+        assert_eq!(consume_wheel_delta(&mut acc, 50.0), -1);
+        assert_eq!(acc, 0.0);
+
+        // Notched mouse wheel down -> next move (+1)
+        assert_eq!(consume_wheel_delta(&mut acc, -50.0), 1);
+        assert_eq!(acc, 0.0);
+
+        // High-res trackpad small deltas accumulate smoothly without skipping
+        assert_eq!(consume_wheel_delta(&mut acc, -10.0), 0);
+        assert_eq!(consume_wheel_delta(&mut acc, -10.0), 0);
+        assert_eq!(consume_wheel_delta(&mut acc, -10.0), 1);
+        assert_eq!(acc, 0.0);
+
+        // Direction reversal clears stale accumulator immediately
+        assert_eq!(consume_wheel_delta(&mut acc, -18.0), 0);
+        assert_eq!(consume_wheel_delta(&mut acc, 12.0), 0);
+        assert_eq!(consume_wheel_delta(&mut acc, 14.0), -1);
     }
 }
