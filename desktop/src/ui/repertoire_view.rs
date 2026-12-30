@@ -20,13 +20,15 @@ use crate::config::{BoardTheme, STARTING_FEN};
 use crate::db::store::Store;
 use crate::models::{RepertoireNode, RepertoireSummary};
 use crate::ui::board::{
-    green_arrow_color, render_board_stage, BoardArrow, BoardInteraction, BoardProps, PlayerStrip,
+    green_arrow_color, render_board_stage, square_highlight_color, BoardArrow, BoardInteraction,
+    BoardProps, PlayerStrip,
 };
 use crate::ui::explorer_panel::{ExplorerAction, ExplorerWidgetState};
 use crate::ui::pieces::PieceTextures;
 use crate::ui::theme::{
-    primary_button, subtle_card_frame, ACCENT_RED, BG_BASE, BG_ELEVATED, BG_SURFACE, BORDER,
-    BORDER_SUBTLE, GREEN, INFO_BLUE, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    badge_chip, display_text, palette, primary_button, section_kicker, studio_card_elevated,
+    subtle_card_frame, ACCENT_RED, BG_BASE, BG_ELEVATED, BG_SURFACE, BORDER, BORDER_SUBTLE, GREEN,
+    INFO_BLUE, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +84,13 @@ pub struct RepertoireViewState {
     pub train_practiced: usize,
     pub train_correct: usize,
     pub train_wrong: usize,
+    pub train_all_mode: bool,
+    pub train_streak: usize,
+    pub train_best_streak: usize,
+    pub train_show_hint: bool,
+    pub train_peek: bool,
+    pub train_auto_next: bool,
+    train_pending_next_at: Option<Instant>,
 
     // embedded ECO opening library state
     pub lib_query: String,
@@ -128,6 +137,13 @@ impl Default for RepertoireViewState {
             train_practiced: 0,
             train_correct: 0,
             train_wrong: 0,
+            train_all_mode: false,
+            train_streak: 0,
+            train_best_streak: 0,
+            train_show_hint: false,
+            train_peek: false,
+            train_auto_next: true,
+            train_pending_next_at: None,
             lib_query: String::new(),
             lib_volume: None,
             lib_family: String::new(),
@@ -255,13 +271,116 @@ impl RepertoireViewState {
             self.active_rep = Some(updated_rep);
         }
         self.train_answered = 0;
+        self.train_show_hint = false;
+        self.train_peek = false;
+        self.train_pending_next_at = None;
         if self.train_idx + 1 < self.due_queue.len() {
             self.train_idx += 1;
             self.banner = None;
         } else {
             self.due_queue.clear();
             self.train_idx = 0;
-            self.banner = Some((true, "All due repertoire lines reviewed for now.".to_string()));
+            self.banner = Some((true, "Session complete. All moves in this queue practiced.".to_string()));
+        }
+    }
+
+    /// Returns (mastered, learning, total_user_nodes, gap_count) for the active repertoire.
+    pub fn mastery_stats(&self) -> (usize, usize, usize, usize) {
+        let Some(ref rep) = self.active_rep else {
+            return (0, 0, 0, 0);
+        };
+        let side = rep.color.as_str();
+        let mut mastered = 0usize;
+        let mut learning = 0usize;
+        let mut total = 0usize;
+        for n in &self.nodes {
+            if turn_color_str(&n.fen) == side {
+                total += 1;
+                if n.reps >= 2 {
+                    mastered += 1;
+                } else if n.reps == 1 {
+                    learning += 1;
+                }
+            }
+        }
+        let gaps = self.find_gap_fens().len();
+        (mastered, learning, total, gaps)
+    }
+
+    /// Finds positions in the repertoire where it is the user's turn (after an opponent move)
+    /// and no prepared response exists yet.
+    pub fn find_gap_fens(&self) -> Vec<(String, Option<(Square, Square)>)> {
+        let Some(ref rep) = self.active_rep else {
+            return Vec::new();
+        };
+        let side = rep.color.as_str();
+        let covered: std::collections::HashSet<&str> =
+            self.nodes.iter().map(|n| n.fen_key.as_str()).collect();
+        let mut seen = std::collections::HashSet::new();
+        let mut gaps = Vec::new();
+        for n in &self.nodes {
+            if turn_color_str(&n.next_fen) == side {
+                let next_key = normalize_fen_key(&n.next_fen);
+                if !covered.contains(next_key.as_str()) && seen.insert(next_key) {
+                    gaps.push((n.next_fen.clone(), split_uci(&n.move_uci)));
+                }
+            }
+        }
+        gaps
+    }
+
+    pub fn jump_to_next_gap(&mut self) -> bool {
+        let gaps = self.find_gap_fens();
+        if let Some((fen, last_move)) = gaps.into_iter().next() {
+            self.mode = RepMode::Build;
+            self.history.truncate(self.hist_idx + 1);
+            self.history.push(HistEntry { fen, last_move });
+            self.hist_idx = self.history.len() - 1;
+            self.banner = Some((true, "Jumped to an uncovered reply - play or click a move to plug this gap.".to_string()));
+            true
+        } else {
+            self.banner = Some((true, "No gaps detected - every opponent reply in your tree has a response.".to_string()));
+            false
+        }
+    }
+
+    pub fn start_training(&mut self, store: &Store, practice_all: bool) {
+        self.stop_lib_autoplay();
+        self.train_all_mode = practice_all;
+        self.train_idx = 0;
+        self.train_answered = 0;
+        self.train_show_hint = false;
+        self.train_peek = false;
+        self.train_pending_next_at = None;
+        self.mode = RepMode::Train;
+        if let Some(ref rep) = self.active_rep {
+            if practice_all {
+                let side = rep.color.as_str();
+                self.due_queue = self
+                    .nodes
+                    .iter()
+                    .filter(|n| turn_color_str(&n.fen) == side)
+                    .cloned()
+                    .collect();
+            } else {
+                self.due_queue = store
+                    .list_due_repertoire_nodes(rep.id, 100)
+                    .unwrap_or_default();
+            }
+        }
+    }
+
+    pub fn poll_train_auto_next(&mut self, store: &Store, now: Instant) -> Option<Duration> {
+        let at = self.train_pending_next_at?;
+        if !self.train_auto_next || self.mode != RepMode::Train || self.train_answered != 1 {
+            self.train_pending_next_at = None;
+            return None;
+        }
+        if now >= at {
+            self.apply_rating(store, 3);
+            None
+        } else {
+            Some(at.saturating_duration_since(now))
         }
     }
 
@@ -418,56 +537,72 @@ pub fn render_repertoire_view(
         st.refresh(store, None);
     }
     st.tick_lib_autoplay(ctx);
+    if let Some(remaining) = st.poll_train_auto_next(store, Instant::now()) {
+        ctx.request_repaint_after(remaining.min(Duration::from_millis(80)));
+    }
 
+    let p = palette(ctx);
     let catalog = opening_catalog();
     let families = opening_families();
 
-    // top toolbar
+    // top toolbar (pure obsidian borderless with editorial underline tabs)
     egui::Panel::top("rep_toolbar")
         .frame(
             egui::Frame::new()
-                .fill(BG_SURFACE)
-                .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-                .inner_margin(egui::Margin::symmetric(12, 8)),
+                .fill(p.bg_base)
+                .stroke(Stroke::NONE)
+                .inner_margin(egui::Margin::symmetric(16, 8)),
         )
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                if ui
-                    .selectable_label(
-                        st.mode == RepMode::Library,
-                        format!("Library ({})", catalog.len()),
-                    )
-                    .clicked()
-                {
-                    st.mode = RepMode::Library;
-                }
-                if ui
-                    .selectable_label(st.mode == RepMode::Build, "Build")
-                    .clicked()
-                {
-                    st.stop_lib_autoplay();
-                    st.mode = RepMode::Build;
-                }
+                ui.spacing_mut().item_spacing.x = 16.0;
                 let due_cnt = st.active_rep.as_ref().map(|r| r.due_count).unwrap_or(0);
-                if ui
-                    .selectable_label(
-                        st.mode == RepMode::Train,
-                        format!("Train ({} due)", due_cnt),
-                    )
-                    .clicked()
-                {
-                    st.stop_lib_autoplay();
-                    st.mode = RepMode::Train;
-                    if let Some(ref rep) = st.active_rep {
-                        st.due_queue = store
-                            .list_due_repertoire_nodes(rep.id, 100)
-                            .unwrap_or_default();
+                let tabs = [
+                    (RepMode::Library, format!("Openings ({})", catalog.len())),
+                    (RepMode::Build, "Builder & Gaps".to_string()),
+                    (RepMode::Train, format!("Trainer ({} due)", due_cnt)),
+                ];
+                for (tab_mode, label) in tabs {
+                    let active = st.mode == tab_mode;
+                    let resp = ui.add(
+                        egui::Button::new(
+                            RichText::new(label)
+                                .color(if active { p.text_primary } else { p.text_muted })
+                                .size(12.5)
+                                .strong(),
+                        )
+                        .frame(false),
+                    );
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
-                    st.train_idx = 0;
-                    st.train_answered = 0;
+                    if active {
+                        let r = resp.rect;
+                        ui.painter().line_segment(
+                            [
+                                egui::pos2(r.left(), r.bottom() + 4.0),
+                                egui::pos2(r.right(), r.bottom() + 4.0),
+                            ],
+                            Stroke::new(2.0, p.text_primary),
+                        );
+                    }
+                    if resp.clicked() {
+                        match tab_mode {
+                            RepMode::Library => st.mode = RepMode::Library,
+                            RepMode::Build => {
+                                st.stop_lib_autoplay();
+                                st.mode = RepMode::Build;
+                            }
+                            RepMode::Train => {
+                                let practice_all = due_cnt == 0;
+                                st.start_training(store, practice_all);
+                            }
+                        }
+                    }
                 }
 
-                ui.separator();
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.add_space(10.0);
 
                 let sel_label = st
                     .active_rep
@@ -1284,16 +1419,20 @@ pub fn render_repertoire_view(
                 RepMode::Build => {
                     egui::ScrollArea::vertical()
                         .id_salt("rep_build_scroll")
+                        .auto_shrink([false, false])
                         .show(ui, |ui| {
                             if st.active_rep.is_none() {
-                                subtle_card_frame().show(ui, |ui| {
-                                    ui.heading("Opening Repertoires");
+                                studio_card_elevated(p).show(ui, |ui| {
+                                    ui.label(display_text("Opening Repertoires", 18.0).color(p.text_primary).strong());
+                                    ui.add_space(4.0);
                                     ui.label(
-                                        RichText::new("Create a repertoire, import a PGN, or browse the Library tab to import any opening family.")
-                                            .color(TEXT_SECONDARY),
+                                        RichText::new("Create a repertoire, import a PGN, or browse the Openings catalog to build your lines.")
+                                            .color(p.text_secondary)
+                                            .size(12.5),
                                     );
+                                    ui.add_space(8.0);
                                     ui.horizontal(|ui| {
-                                        if ui.add(primary_button("Open Library")).clicked() {
+                                        if ui.add(primary_button("Browse Openings")).clicked() {
                                             st.mode = RepMode::Library;
                                         }
                                         if ui.button("Create Repertoire").clicked() {
@@ -1304,6 +1443,99 @@ pub fn render_repertoire_view(
                                 return;
                             }
 
+                            // 1. Mastery & Coverage Header Card
+                            let (mastered, learning, total_user, gap_count) = st.mastery_stats();
+                            let due_cnt = st.active_rep.as_ref().map(|r| r.due_count).unwrap_or(0);
+                            let mastery_pct = if total_user > 0 {
+                                ((mastered as f64 / total_user as f64) * 100.0).round() as usize
+                            } else {
+                                0
+                            };
+                            let rep_title = st
+                                .active_rep
+                                .as_ref()
+                                .map(|r| r.name.clone())
+                                .unwrap_or_default();
+                            let rep_side = st
+                                .active_rep
+                                .as_ref()
+                                .map(|r| r.color.clone())
+                                .unwrap_or_else(|| "white".to_string());
+
+                            studio_card_elevated(p).show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        section_kicker(ui, p, &format!("{} REPERTOIRE", rep_side));
+                                        ui.label(display_text(&rep_title, 16.5).color(p.text_primary).strong());
+                                    });
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.label(
+                                            display_text(format!("{}%", mastery_pct), 26.0)
+                                                .color(if mastery_pct >= 70 { p.green } else { p.text_primary })
+                                                .strong(),
+                                        );
+                                    });
+                                });
+                                ui.add_space(6.0);
+                                // 3-segment mastery bar (Mastered / Learning / Unseen)
+                                let bar_w = ui.available_width().max(80.0);
+                                let (bar_r, _) = ui.allocate_exact_size(egui::vec2(bar_w, 7.0), egui::Sense::hover());
+                                let bp = ui.painter_at(bar_r);
+                                bp.rect_filled(bar_r, CornerRadius::same(4), p.bg_surface);
+                                if total_user > 0 {
+                                    let m_w = bar_r.width() * (mastered as f32 / total_user as f32);
+                                    let l_w = bar_r.width() * (learning as f32 / total_user as f32);
+                                    if m_w > 0.5 {
+                                        bp.rect_filled(
+                                            egui::Rect::from_min_size(bar_r.min, egui::vec2(m_w, bar_r.height())),
+                                            CornerRadius::same(4),
+                                            p.green,
+                                        );
+                                    }
+                                    if l_w > 0.5 {
+                                        bp.rect_filled(
+                                            egui::Rect::from_min_size(
+                                                egui::pos2(bar_r.left() + m_w, bar_r.top()),
+                                                egui::vec2(l_w, bar_r.height()),
+                                            ),
+                                            CornerRadius::same(4),
+                                            p.info_blue,
+                                        );
+                                    }
+                                }
+                                ui.add_space(6.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{}/{} mastered  |  {} due  |  {} gaps",
+                                            mastered, total_user, due_cnt, gap_count
+                                        ))
+                                        .monospace()
+                                        .color(p.text_secondary)
+                                        .size(11.5),
+                                    );
+                                });
+                                ui.add_space(8.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    let train_lbl = if due_cnt > 0 {
+                                        format!("Train {} Due", due_cnt)
+                                    } else {
+                                        "Practice All Lines".to_string()
+                                    };
+                                    if ui.add(primary_button(&train_lbl)).clicked() {
+                                        st.start_training(store, due_cnt == 0);
+                                    }
+                                    if gap_count > 0 {
+                                        if ui.button(format!("Jump to Next Gap ({})", gap_count)).clicked() {
+                                            st.jump_to_next_gap();
+                                        }
+                                    }
+                                });
+                            });
+
+                            ui.add_space(8.0);
+
+                            // 2. Position Moves + Gap Indicator
                             let cur_key = normalize_fen_key(&build_fen);
                             let children: Vec<RepertoireNode> = st
                                 .nodes
@@ -1316,49 +1548,62 @@ pub fn render_repertoire_view(
                                 .iter()
                                 .filter(|n| normalize_fen_key(&n.next_fen) == cur_key)
                                 .count();
+                            let is_user_turn = turn_color_str(&build_fen) == rep_side;
 
-                            subtle_card_frame().show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
+                            studio_card_elevated(p).show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "Prepared moves here ({})",
-                                            children.len()
-                                        ))
-                                        .strong(),
-                                    );
+                                    section_kicker(ui, p, &format!("PREPARED MOVES ({})", children.len()));
                                     if incoming_transpositions >= 2 {
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{} paths transpose here",
-                                                incoming_transpositions
-                                            ))
-                                            .color(INFO_BLUE)
-                                            .size(11.0),
+                                        badge_chip(
+                                            ui,
+                                            &format!("{} transpositions", incoming_transpositions),
+                                            p.info_blue,
+                                            egui::Color32::from_rgba_unmultiplied(0x58, 0xA6, 0xFF, 28),
                                         );
                                     }
                                 });
+                                ui.add_space(4.0);
+                                if is_user_turn && children.is_empty() && st.hist_idx > 0 {
+                                    badge_chip(
+                                        ui,
+                                        "Gap: no prepared response here yet",
+                                        p.amber,
+                                        egui::Color32::from_rgba_unmultiplied(0xD2, 0x99, 0x22, 34),
+                                    );
+                                    ui.add_space(4.0);
+                                }
                                 ui.add(
                                     egui::TextEdit::singleline(&mut st.comment_draft)
                                         .hint_text("Optional note for next added move...")
                                         .desired_width(f32::INFINITY),
                                 );
+                                ui.add_space(4.0);
                                 if children.is_empty() {
                                     ui.label(
-                                        RichText::new("Play a move on the board or click a candidate below to add it.")
-                                            .color(TEXT_MUTED)
-                                            .size(11.5),
+                                        RichText::new("Play a move on the board or click a candidate in Explorer below to add it.")
+                                            .color(p.text_muted)
+                                            .size(12.0),
                                     );
                                 } else {
                                     for node in &children {
                                         ui.horizontal(|ui| {
+                                            let dot_col = if node.reps >= 2 {
+                                                p.green
+                                            } else if node.reps == 1 {
+                                                p.info_blue
+                                            } else {
+                                                p.text_muted
+                                            };
+                                            let (dr, _) = ui.allocate_exact_size(egui::vec2(10.0, 14.0), egui::Sense::hover());
+                                            ui.painter().circle_filled(dr.center(), 3.5, dot_col);
+
                                             let label = if node.comment.is_empty() {
                                                 node.move_san.clone()
                                             } else {
                                                 format!("{}  -  {}", node.move_san, node.comment)
                                             };
                                             if ui
-                                                .button(RichText::new(label).monospace())
+                                                .button(RichText::new(label).monospace().size(12.5))
                                                 .clicked()
                                             {
                                                 st.history.truncate(st.hist_idx + 1);
@@ -1370,12 +1615,9 @@ pub fn render_repertoire_view(
                                             }
                                             if ui.small_button("x").clicked() {
                                                 if let Some(ref rep) = st.active_rep {
-                                                    let _ = store
-                                                        .delete_repertoire_node(rep.id, node.id);
+                                                    let _ = store.delete_repertoire_node(rep.id, node.id);
                                                     st.nodes.retain(|n| n.id != node.id);
-                                                    if let Ok(Some(updated)) =
-                                                        store.get_repertoire(rep.id)
-                                                    {
+                                                    if let Ok(Some(updated)) = store.get_repertoire(rep.id) {
                                                         st.active_rep = Some(updated);
                                                     }
                                                 }
@@ -1385,10 +1627,10 @@ pub fn render_repertoire_view(
                                 }
                             });
 
-                            ui.add_space(6.0);
-                            subtle_card_frame().show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
-                                ui.label(RichText::new("Explorer (click move to add)").strong());
+                            ui.add_space(8.0);
+                            studio_card_elevated(p).show(ui, |ui| {
+                                section_kicker(ui, p, "EXPLORER (CLICK ANY MOVE TO ADD)");
+                                ui.add_space(4.0);
                                 if let ExplorerAction::SelectMove(mv) = st.explorer.render(
                                     ui,
                                     ctx,
@@ -1410,58 +1652,166 @@ pub fn render_repertoire_view(
                     } else {
                         0
                     };
-                    subtle_card_frame().show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.label(RichText::new("Spaced repetition session").strong());
-                        ui.label(
-                            RichText::new(format!(
-                                "Practiced: {}  |  {} ok / {} miss ({}%)",
-                                st.train_practiced, st.train_correct, st.train_wrong, acc
-                            ))
-                            .monospace()
-                            .color(TEXT_SECONDARY)
-                            .size(11.5),
-                        );
-                        if !st.due_queue.is_empty() {
-                            let frac = st.train_idx as f32 / st.due_queue.len().max(1) as f32;
-                            ui.add(egui::ProgressBar::new(frac));
-                        }
-                        if let Some(ref node) = active_train {
-                            let prompt = if st.train_answered == 0 {
-                                format!(
-                                    "Play the prepared move for {}.",
-                                    turn_color_str(&node.fen)
-                                )
-                            } else if !node.comment.is_empty() {
-                                node.comment.clone()
-                            } else {
-                                format!("Prepared move: {}", node.move_san)
-                            };
-                            ui.label(RichText::new(prompt).color(TEXT_PRIMARY));
-                            if st.train_answered != 0 {
+                    let due_cnt = st.active_rep.as_ref().map(|r| r.due_count).unwrap_or(0);
+                    let (_, _, total_user, _) = st.mastery_stats();
+
+                    egui::ScrollArea::vertical()
+                        .id_salt("rep_train_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            studio_card_elevated(p).show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    for (r, lbl, col) in [
-                                        (1u8, "1 Again", ACCENT_RED),
-                                        (2, "2 Hard", egui::Color32::from_rgb(0xFB, 0x92, 0x3C)),
-                                        (3, "3 Good", GREEN),
-                                        (4, "4 Easy", INFO_BLUE),
-                                    ] {
-                                        if ui
-                                            .button(RichText::new(lbl).color(col).strong())
-                                            .clicked()
-                                        {
-                                            st.apply_rating(store, r);
+                                    section_kicker(ui, p, "REPERTOIRE TRAINER");
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        let mut auto_n = st.train_auto_next;
+                                        if ui.checkbox(&mut auto_n, "Auto-next").changed() {
+                                            st.train_auto_next = auto_n;
+                                            if !auto_n {
+                                                st.train_pending_next_at = None;
+                                            }
                                         }
+                                    });
+                                });
+                                ui.add_space(6.0);
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .selectable_label(!st.train_all_mode, format!("Due Only ({})", due_cnt))
+                                        .clicked()
+                                    {
+                                        st.start_training(store, false);
+                                    }
+                                    if ui
+                                        .selectable_label(st.train_all_mode, format!("Practice All ({})", total_user))
+                                        .clicked()
+                                    {
+                                        st.start_training(store, true);
                                     }
                                 });
-                            }
-                        } else {
-                            ui.label(
-                                RichText::new("Queue clear. All moves in this repertoire are scheduled ahead.")
-                                    .color(GREEN),
-                            );
-                        }
-                    });
+                                ui.add_space(8.0);
+                                ui.columns(3, |cols| {
+                                    cols[0].vertical(|ui| {
+                                        section_kicker(ui, p, "STREAK");
+                                        ui.label(
+                                            display_text(format!("{}", st.train_streak), 24.0)
+                                                .color(if st.train_streak > 0 { p.green } else { p.text_primary })
+                                                .strong(),
+                                        );
+                                    });
+                                    cols[1].vertical(|ui| {
+                                        section_kicker(ui, p, "ACCURACY");
+                                        ui.label(
+                                            display_text(format!("{}%", acc), 24.0)
+                                                .color(p.text_primary)
+                                                .strong(),
+                                        );
+                                    });
+                                    cols[2].vertical(|ui| {
+                                        section_kicker(ui, p, "PROGRESS");
+                                        let prog_txt = if st.due_queue.is_empty() {
+                                            "Done".to_string()
+                                        } else {
+                                            format!("{}/{}", st.train_idx + 1, st.due_queue.len())
+                                        };
+                                        ui.label(display_text(prog_txt, 24.0).color(p.text_primary).strong());
+                                    });
+                                });
+                                if !st.due_queue.is_empty() {
+                                    ui.add_space(6.0);
+                                    let frac = st.train_idx as f32 / st.due_queue.len().max(1) as f32;
+                                    ui.add(egui::ProgressBar::new(frac));
+                                }
+                            });
+
+                            ui.add_space(8.0);
+                            studio_card_elevated(p).show(ui, |ui| {
+                                if let Some(ref node) = active_train {
+                                    let (prompt, prompt_col) = if st.train_answered == 1 {
+                                        (
+                                            format!("Correct! Prepared move: {}", node.move_san),
+                                            p.green,
+                                        )
+                                    } else if st.train_answered == 2 {
+                                        (
+                                            format!("Missed. Prepared move is {}", node.move_san),
+                                            p.accent,
+                                        )
+                                    } else {
+                                        (
+                                            format!(
+                                                "Your turn ({}). Play your prepared move.",
+                                                turn_color_str(&node.fen)
+                                            ),
+                                            p.text_primary,
+                                        )
+                                    };
+                                    ui.label(display_text(prompt, 15.0).color(prompt_col).strong());
+                                    if st.train_answered != 0 && !node.comment.is_empty() {
+                                        ui.add_space(4.0);
+                                        ui.label(RichText::new(&node.comment).color(p.text_secondary).size(12.5));
+                                    }
+
+                                    ui.add_space(8.0);
+                                    if st.train_answered == 0 {
+                                        ui.horizontal(|ui| {
+                                            if ui.button("Hint (Highlight Piece)").clicked() {
+                                                st.train_show_hint = true;
+                                            }
+                                            if ui.button("Peek Move").clicked() {
+                                                st.train_peek = true;
+                                            }
+                                        });
+                                    } else {
+                                        ui.label(
+                                            RichText::new("Rate recall (or press 1-4):")
+                                                .color(p.text_muted)
+                                                .size(11.5),
+                                        );
+                                        ui.add_space(4.0);
+                                        ui.horizontal_wrapped(|ui| {
+                                            for (r, lbl, col) in [
+                                                (1u8, "1 Again", ACCENT_RED),
+                                                (2, "2 Hard", egui::Color32::from_rgb(0xFB, 0x92, 0x3C)),
+                                                (3, "3 Good", GREEN),
+                                                (4, "4 Easy", INFO_BLUE),
+                                            ] {
+                                                if ui
+                                                    .button(RichText::new(lbl).color(col).strong())
+                                                    .clicked()
+                                                {
+                                                    st.apply_rating(store, r);
+                                                }
+                                            }
+                                        });
+                                    }
+                                } else {
+                                    ui.label(
+                                        display_text("Session Complete", 17.0)
+                                            .color(p.green)
+                                            .strong(),
+                                    );
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Practiced {} moves ({}% accuracy, best streak {}).",
+                                            st.train_practiced, acc, st.train_best_streak
+                                        ))
+                                        .color(p.text_secondary)
+                                        .size(12.5),
+                                    );
+                                    ui.add_space(8.0);
+                                    ui.horizontal(|ui| {
+                                        if total_user > 0
+                                            && ui.add(primary_button("Practice All Again")).clicked()
+                                        {
+                                            st.start_training(store, true);
+                                        }
+                                        if ui.button("Back to Builder").clicked() {
+                                            st.mode = RepMode::Build;
+                                        }
+                                    });
+                                }
+                            });
+                        });
                 }
             }
         });
@@ -1576,11 +1926,19 @@ pub fn render_repertoire_view(
                         }
                     })
                     .unwrap_or(Color::White);
+                let mut highlights = Vec::new();
                 let mut arrows = Vec::new();
-                if st.mode == RepMode::Train && st.train_answered == 2 {
+                if st.mode == RepMode::Train {
                     if let Some(ref node) = active_train {
-                        if let Some(a) = BoardArrow::from_uci(&node.move_uci, green_arrow_color()) {
-                            arrows.push(a);
+                        if st.train_show_hint && st.train_answered == 0 {
+                            if let Some((from, _)) = split_uci(&node.move_uci) {
+                                highlights.push((from, square_highlight_color("hint")));
+                            }
+                        }
+                        if st.train_peek || st.train_answered == 2 {
+                            if let Some(a) = BoardArrow::from_uci(&node.move_uci, green_arrow_color()) {
+                                arrows.push(a);
+                            }
                         }
                     }
                 }
@@ -1595,7 +1953,7 @@ pub fn render_repertoire_view(
                     orientation,
                     theme: board_theme,
                     last_move: display_last,
-                    highlights: &[],
+                    highlights: &highlights,
                     arrows: &arrows,
                     eval_cp: None,
                     eval_mate: None,
@@ -1699,6 +2057,8 @@ pub fn render_repertoire_view(
                         if let Some(mv) = find_legal_move(&board, pm.from, pm.to, pm.promotion) {
                             let played_uci = mv.to_uci(CastlingMode::Standard).to_string();
                             st.train_practiced += 1;
+                            st.train_show_hint = false;
+                            st.train_peek = false;
                             if played_uci == node.move_uci
                                 || played_uci[..4]
                                     == node.move_uci[..4.min(node.move_uci.len())]
@@ -1706,14 +2066,25 @@ pub fn render_repertoire_view(
                                 audio.play(crate::audio::SoundKind::Correct);
                                 st.train_answered = 1;
                                 st.train_correct += 1;
+                                st.train_streak += 1;
+                                if st.train_streak > st.train_best_streak {
+                                    st.train_best_streak = st.train_streak;
+                                }
+                                if st.train_auto_next {
+                                    st.train_pending_next_at =
+                                        Some(Instant::now() + Duration::from_millis(650));
+                                    ctx.request_repaint_after(Duration::from_millis(80));
+                                }
                                 st.banner = Some((
                                     true,
-                                    format!("Correct: {}. Rate recall (1-4).", node.move_san),
+                                    format!("Correct: {}.", node.move_san),
                                 ));
                             } else {
                                 audio.play(crate::audio::SoundKind::Wrong);
                                 st.train_answered = 2;
                                 st.train_wrong += 1;
+                                st.train_streak = 0;
+                                st.train_pending_next_at = None;
                                 st.banner = Some((
                                     false,
                                     format!(
