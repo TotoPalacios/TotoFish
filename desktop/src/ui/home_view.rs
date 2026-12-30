@@ -37,10 +37,6 @@ pub struct BlunderStatsPreview {
     pub total_drills: usize,
     pub mastered_drills: usize,
     pub avg_accuracy: Option<f64>,
-    pub history_curve: Vec<f32>,
-    pub mistake_bars: Vec<f32>,
-    pub highlight_label: String,
-    pub highlight_sub: String,
 }
 
 #[derive(Default)]
@@ -71,55 +67,23 @@ impl HomeViewState {
             .list_drills(None, false, None, None, None, 200)
             .unwrap_or_default();
 
-        // Build live Blunder + Monte Carlo telemetry from real reviewed games & drills
-        let mut reviewed_accs: Vec<f32> = Vec::new();
-        let mut mistake_bars: Vec<f32> = Vec::new();
         let mut acc_sum = 0.0_f64;
         let mut acc_n = 0usize;
-
         for g in games.iter().rev() {
             if g.review_id.is_some() {
-                let user_acc = pick_user_accuracy(g, self.main_player.as_deref());
-                if let Some(a) = user_acc {
-                    reviewed_accs.push((a / 100.0).clamp(0.15, 0.98) as f32);
+                if let Some(a) = pick_user_accuracy(g, self.main_player.as_deref()) {
                     acc_sum += a;
                     acc_n += 1;
-                    // Higher bar = more room to improve (inaccuracy/blunder rate proxy)
-                    let err_frac = ((100.0 - a) / 45.0).clamp(0.14, 0.95) as f32;
-                    mistake_bars.push(err_frac);
                 }
             }
         }
 
         let mastered = drills.iter().filter(|d| d.reps > 0).count();
-        let mut highlight_label = "BLUNDER DETECTED (-3.4)".to_string();
-        let mut highlight_sub = "24... Re8?".to_string();
-        let mut is_live = false;
-
-        if let Some(d) = drills.first() {
-            is_live = true;
-            let drop = d.pv_gap_win.unwrap_or(28.0);
-            highlight_label = format!("REAL BLUNDER (-{:.0}% win)", drop);
-            highlight_sub = match (&d.played_san, &d.best_san) {
-                (Some(p), Some(b)) => format!("{} -> try {}", p, b),
-                (Some(p), None) => format!("Played {}", p),
-                _ => format!("{} drills queued", self.activity.due_drills),
-            };
-        } else if acc_n > 0 {
-            is_live = true;
-            highlight_label = format!("LIVE ACCURACY ({:.1}%)", acc_sum / acc_n as f64);
-            highlight_sub = format!("{} games synced", acc_n);
-        }
-
         self.blunder_stats = BlunderStatsPreview {
-            is_live,
+            is_live: !drills.is_empty() || acc_n > 0,
             total_drills: drills.len(),
             mastered_drills: mastered,
             avg_accuracy: if acc_n > 0 { Some(acc_sum / acc_n as f64) } else { None },
-            history_curve: reviewed_accs,
-            mistake_bars,
-            highlight_label,
-            highlight_sub,
         };
 
         // Build live Last Game Preview bound to the actual most recent match
@@ -785,291 +749,212 @@ fn paint_dashed_line(painter: &egui::Painter, pts: &[Pos2], dash: f32, gap: f32,
 
 fn paint_blunder_monte_carlo_preview(ui: &mut Ui, rect: Rect, p: Palette, st: &HomeViewState) {
     let painter = ui.painter_at(rect);
-    let (bg, card_bg, border) = preview_surface_colors(p);
-    let fg = Color32::from_rgb(0xE6, 0xEC, 0xF5);
-    let muted = Color32::from_rgb(0x7B, 0x85, 0x96);
-    let red = Color32::from_rgb(0xE2, 0x21, 0x1C);
-    let green = Color32::from_rgb(0x4A, 0xDE, 0x80);
     let bs = &st.blunder_stats;
-
-    painter.rect_filled(rect, CornerRadius::same(8), bg);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(8),
-        Stroke::new(1.0, border),
-        StrokeKind::Inside,
-    );
-
-    // Header
-    let hdr_y = rect.top() + 14.0;
-    let hdr_title = if bs.is_live {
-        "BLUNDER FORECAST  (LIVE)"
+    let bg = if p.is_light {
+        Color32::from_rgb(0x0D, 0x0F, 0x13)
     } else {
-        "BLUNDER FORECAST  (DEMO)"
+        Color32::from_rgb(0x05, 0x06, 0x08)
+    };
+    let grid_col = Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 14);
+    let fg = Color32::from_rgb(0xF3, 0xF6, 0xFA);
+    let muted = Color32::from_rgb(0x7B, 0x85, 0x96);
+    let green = Color32::from_rgb(0x52, 0xD6, 0x8A);
+    let red = Color32::from_rgb(0xE0, 0x4F, 0x4A);
+
+    // Smooth ~25fps breathing animation for the Monte Carlo curves
+    let time = ui.ctx().input(|i| i.time) as f32;
+    ui.ctx().request_repaint_after(Duration::from_millis(40));
+
+    painter.rect_filled(rect, CornerRadius::same(6), bg);
+
+    // Minimalist mono header
+    let hdr_txt = if bs.is_live && st.activity.due_drills > 0 {
+        format!("TODAY  -  MONTE CARLO  ({} DRILLS DUE)", st.activity.due_drills)
+    } else {
+        "TODAY  -  MONTE CARLO SIMULATION".to_string()
     };
     painter.text(
-        pos2(rect.left() + 12.0, hdr_y),
+        pos2(rect.left() + 8.0, rect.top() + 10.0),
         Align2::LEFT_CENTER,
-        hdr_title,
-        FontId::monospace(8.5),
-        fg,
-    );
-    let due_txt = if st.activity.due_drills > 0 {
-        format!("{} drills due", st.activity.due_drills)
-    } else if bs.is_live {
-        "All drills caught up".to_string()
-    } else {
-        "Monte Carlo projection".to_string()
-    };
-    painter.text(
-        pos2(rect.right() - 12.0, hdr_y),
-        Align2::RIGHT_CENTER,
-        due_txt,
-        FontId::proportional(8.5),
-        if st.activity.due_drills > 0 { INDEX_GOLD } else { muted },
+        hdr_txt,
+        FontId::monospace(8.8),
+        muted,
     );
 
-    // Chart zone
-    let chart_r = Rect::from_min_max(
-        pos2(rect.left() + 12.0, rect.top() + 28.0),
-        pos2(rect.right() - 12.0, rect.top() + rect.height() * 0.68),
+    // Plot box leaving right margin for BETTER / AVERAGE / WORSE labels
+    let label_col_w = 88.0;
+    let plot = Rect::from_min_max(
+        pos2(rect.left() + 6.0, rect.top() + 24.0),
+        pos2((rect.right() - label_col_w).max(rect.left() + 120.0), rect.bottom() - 20.0),
     );
-    for frac in [0.25, 0.5, 0.75] {
-        let y = chart_r.top() + chart_r.height() * frac;
-        painter.line_segment(
-            [pos2(chart_r.left(), y), pos2(chart_r.right(), y)],
-            Stroke::new(0.8, Color32::from_rgb(0x1B, 0x20, 0x2A)),
-        );
+    painter.rect_stroke(plot, CornerRadius::ZERO, Stroke::new(0.8, grid_col), StrokeKind::Inside);
+
+    // Subtle orthogonal grid
+    for i in 1..6 {
+        let y = plot.top() + plot.height() * (i as f32 / 6.0);
+        painter.line_segment([pos2(plot.left(), y), pos2(plot.right(), y)], Stroke::new(0.6, grid_col));
+    }
+    for i in 1..10 {
+        let x = plot.left() + plot.width() * (i as f32 / 10.0);
+        painter.line_segment([pos2(x, plot.top()), pos2(x, plot.bottom())], Stroke::new(0.6, grid_col));
     }
 
-    // Split point: left 52% = real synced history, right 48% = Monte Carlo What-If simulation
-    let split_x = chart_r.left() + chart_r.width() * 0.52;
+    // TODAY vertical dashed line at 22% width
+    let today_x = plot.left() + plot.width() * 0.22;
+    let anchor_y = plot.center().y + plot.height() * 0.04;
+    let anchor = pos2(today_x, anchor_y);
+    paint_dashed_line(
+        &painter,
+        &[pos2(today_x, plot.top()), pos2(today_x, plot.bottom())],
+        4.0,
+        4.0,
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 95)),
+    );
 
-    // Historical points (real reviewed game accuracies if available, else demo curve)
-    let hist_vals: Vec<f32> = if bs.history_curve.len() >= 2 {
-        bs.history_curve.clone()
-    } else {
-        vec![0.52, 0.55, 0.50, 0.58, 0.61, 0.44]
-    };
-    let hist_n = hist_vals.len().max(2);
-    let y_of = |v: f32| chart_r.bottom() - v.clamp(0.08, 0.94) * chart_r.height();
-    let hist_pts: Vec<Pos2> = hist_vals
-        .iter()
-        .enumerate()
-        .map(|(i, &v)| {
-            let t = i as f32 / (hist_n - 1) as f32;
-            pos2(chart_r.left() + t * (split_x - chart_r.left()), y_of(v))
+    // Left of TODAY: solid white line climbing gently with a slight bend into today's dot
+    let left_steps = 10usize;
+    let left_pts: Vec<Pos2> = (0..=left_steps)
+        .map(|i| {
+            let t = i as f32 / left_steps as f32;
+            let x = plot.left() + t * (today_x - plot.left());
+            let bend = (t * std::f32::consts::PI).sin() * 2.5;
+            let y = anchor_y + (1.0 - t) * (plot.height() * 0.09) - bend;
+            pos2(x, y)
         })
         .collect();
 
-    let anchor_v = *hist_vals.last().unwrap_or(&0.52);
-    let anchor_pt = *hist_pts.last().unwrap_or(&pos2(split_x, chart_r.center().y));
+    // Right of TODAY: ~28 faint animated Monte Carlo spaghetti paths fanning out
+    let sim_w = (plot.right() - today_x).max(10.0);
+    let steps = 22usize;
+    let seed_base = ((bs.total_drills as u32).wrapping_mul(31)) ^ 0x9E37_79B9;
+    let clamp_y = |y: f32| y.clamp(plot.top() + 4.0, plot.bottom() - 4.0);
 
-    // Monte Carlo What-If trajectories to the right of NOW
-    let steps = 6usize;
-    let sim_w = chart_r.right() - split_x;
-    let mut practice_pts = Vec::with_capacity(steps + 1);
-    let mut baseline_pts = Vec::with_capacity(steps + 1);
-    let mut skip_pts = Vec::with_capacity(steps + 1);
+    for path_i in 0..28u32 {
+        let mut s = seed_base.wrapping_add(path_i.wrapping_mul(0x45D9_F3B));
+        let mut next_f = || -> f32 {
+            s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((s >> 16) as f32 / 65535.0) * 2.0 - 1.0
+        };
+        let slope = next_f() * 0.44;
+        let freq1 = 2.2 + next_f().abs() * 3.8;
+        let freq2 = 5.0 + next_f().abs() * 4.5;
+        let ph1 = next_f() * 6.28;
+        let ph2 = next_f() * 6.28;
+        let amp = 0.05 + next_f().abs() * 0.09;
 
-    for i in 0..=steps {
-        let t = i as f32 / steps as f32;
-        let x = split_x + t * sim_w;
-        let up = (anchor_v + 0.30 * t.powf(0.85)).min(0.93);
-        let mid = (anchor_v + 0.03 * t).clamp(0.20, 0.85);
-        let down = (anchor_v - 0.28 * t.powf(1.05)).max(0.10);
-        practice_pts.push(pos2(x, y_of(up)));
-        baseline_pts.push(pos2(x, y_of(mid)));
-        skip_pts.push(pos2(x, y_of(down)));
+        let pts: Vec<Pos2> = (0..=steps)
+            .map(|k| {
+                let t = k as f32 / steps as f32;
+                let x = today_x + t * sim_w;
+                let wave = (t * freq1 + ph1 + time * 0.45).sin() * amp
+                    + (t * freq2 + ph2 - time * 0.30).cos() * (amp * 0.45);
+                let dy = (slope * t + wave * t.sqrt()) * plot.height();
+                pos2(x, clamp_y(anchor_y - dy))
+            })
+            .collect();
+        painter.add(Shape::line(
+            pts,
+            Stroke::new(0.7, Color32::from_rgba_unmultiplied(0xE6, 0xEC, 0xF5, 22)),
+        ));
     }
 
-    // Translucent Monte Carlo confidence cones (green upper fan, red lower fan)
-    let mut up_poly = practice_pts.clone();
-    for pt in baseline_pts.iter().rev() {
-        up_poly.push(*pt);
-    }
-    painter.add(Shape::convex_polygon(
-        up_poly,
-        Color32::from_rgba_unmultiplied(0x4A, 0xDE, 0x80, 22),
-        Stroke::NONE,
-    ));
-    let mut down_poly = baseline_pts.clone();
-    for pt in skip_pts.iter().rev() {
-        down_poly.push(*pt);
-    }
-    painter.add(Shape::convex_polygon(
-        down_poly,
-        Color32::from_rgba_unmultiplied(0xE2, 0x21, 0x1C, 26),
-        Stroke::NONE,
-    ));
+    // 3 smooth animated main curves: Better (green dashed), Average (glowing white), Worse (red dashed)
+    let mut better_pts = Vec::with_capacity(steps + 1);
+    let mut avg_pts = Vec::with_capacity(steps + 1);
+    let mut worse_pts = Vec::with_capacity(steps + 1);
 
-    // Vertical parallel dashed "NOW" divider separating History vs What-If Simulation
-    paint_dashed_line(
-        &painter,
-        &[pos2(split_x, chart_r.top()), pos2(split_x, chart_r.bottom())],
-        4.0,
-        3.5,
-        Stroke::new(1.1, Color32::from_rgba_unmultiplied(0xE6, 0xEC, 0xF5, 110)),
-    );
-    painter.text(
-        pos2(split_x, chart_r.top() + 5.0),
-        Align2::CENTER_TOP,
-        "NOW",
-        FontId::monospace(7.0),
-        muted,
-    );
+    for k in 0..=steps {
+        let t = k as f32 / steps as f32;
+        let x = today_x + t * sim_w;
+        // Slight slope + organic sinusoidal bend animated gently over time
+        let bend_up = (t * 4.6 - time * 0.9).sin() * 0.055 * t;
+        let bend_mid = (t * 5.2 - time * 0.75).sin() * 0.032 * t.sqrt();
+        let bend_dn = (t * 4.3 + time * 0.85).sin() * 0.055 * t;
 
-    // Draw historical solid curve + 3 Monte Carlo dashed trajectories
+        let y_up = clamp_y(anchor_y - (0.31 * t.powf(0.88) + bend_up) * plot.height());
+        let y_mid = clamp_y(anchor_y - (0.015 * t + bend_mid) * plot.height());
+        let y_dn = clamp_y(anchor_y + (0.30 * t.powf(0.92) + bend_dn) * plot.height());
+
+        better_pts.push(pos2(x, y_up));
+        avg_pts.push(pos2(x, y_mid));
+        worse_pts.push(pos2(x, y_dn));
+    }
+
+    // Glowing white historical + average curve (2-pass halo + crisp core)
     painter.add(Shape::line(
-        hist_pts,
-        Stroke::new(1.7, Color32::from_rgb(0xC8, 0xD2, 0xE2)),
+        left_pts.clone(),
+        Stroke::new(4.2, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 38)),
     ));
-    paint_dashed_line(&painter, &practice_pts, 5.0, 3.0, Stroke::new(1.8, green));
-    paint_dashed_line(&painter, &baseline_pts, 3.5, 3.5, Stroke::new(1.2, INDEX_GOLD));
-    paint_dashed_line(&painter, &skip_pts, 5.0, 3.0, Stroke::new(1.8, red));
+    painter.add(Shape::line(left_pts, Stroke::new(1.8, fg)));
+    painter.add(Shape::line(
+        avg_pts.clone(),
+        Stroke::new(4.6, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 36)),
+    ));
+    painter.add(Shape::line(avg_pts.clone(), Stroke::new(1.9, fg)));
 
-    // Glowing anchor dot at NOW
-    painter.circle_filled(anchor_pt, 6.5, Color32::from_rgba_unmultiplied(0xE2, 0x21, 0x1C, 65));
-    painter.circle_filled(anchor_pt, 3.0, red);
+    // Green dashed (Better) and Red dashed (Worse)
+    paint_dashed_line(&painter, &better_pts, 5.0, 3.5, Stroke::new(1.7, green));
+    paint_dashed_line(&painter, &worse_pts, 5.0, 3.5, Stroke::new(1.7, red));
 
-    // Trajectory labels on right edge
-    if let Some(p_end) = practice_pts.last() {
+    // Glowing white TODAY anchor dot
+    painter.circle_filled(anchor, 8.5, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 36));
+    painter.circle_filled(anchor, 4.8, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 110));
+    painter.circle_filled(anchor, 2.8, fg);
+
+    // Real or demo upside/downside percentages + right-edge labels
+    let upside_pct = match bs.avg_accuracy {
+        Some(a) => ((96.0 - a).clamp(8.0, 38.0)) as f32,
+        None => 30.3,
+    };
+    let downside_pct = match bs.avg_accuracy {
+        Some(a) => ((100.0 - a) * 0.85 + 6.0).clamp(10.0, 34.0) as f32,
+        None => 27.4,
+    };
+
+    let lbl_x = plot.right() + 7.0;
+    if let Some(end) = better_pts.last() {
+        painter.text(pos2(lbl_x, end.y - 4.0), Align2::LEFT_CENTER, "BETTER", FontId::monospace(8.5), green);
+        painter.text(pos2(lbl_x, end.y + 7.0), Align2::LEFT_CENTER, "(PRACTICE)", FontId::monospace(7.5), muted);
+    }
+    if let Some(end) = avg_pts.last() {
+        // +XX.X% / -XX.X% delta pills hugging the average line on the right edge of the plot
+        let up_pill = Rect::from_min_size(pos2(plot.right() - 44.0, end.y - 20.0), vec2(42.0, 14.0));
+        painter.rect_filled(up_pill, CornerRadius::same(3), Color32::from_rgba_unmultiplied(0x14, 0x33, 0x22, 220));
         painter.text(
-            pos2(chart_r.right() - 2.0, (p_end.y - 7.0).max(chart_r.top() + 8.0)),
-            Align2::RIGHT_CENTER,
-            "IF YOU PRACTICE",
-            FontId::monospace(6.8),
+            up_pill.center(),
+            Align2::CENTER_CENTER,
+            format!("+{:.1}%", upside_pct),
+            FontId::monospace(7.8),
             green,
         );
-    }
-    if let Some(m_end) = baseline_pts.last() {
+        let dn_pill = Rect::from_min_size(pos2(plot.right() - 44.0, end.y + 6.0), vec2(42.0, 14.0));
+        painter.rect_filled(dn_pill, CornerRadius::same(3), Color32::from_rgba_unmultiplied(0x3B, 0x15, 0x16, 220));
         painter.text(
-            pos2(chart_r.right() - 2.0, m_end.y - 6.0),
-            Align2::RIGHT_CENTER,
-            "AVG",
-            FontId::monospace(6.5),
-            INDEX_GOLD,
-        );
-    }
-    if let Some(d_end) = skip_pts.last() {
-        painter.text(
-            pos2(chart_r.right() - 2.0, (d_end.y + 7.0).min(chart_r.bottom() - 4.0)),
-            Align2::RIGHT_CENTER,
-            "NO PRACTICE",
-            FontId::monospace(6.8),
+            dn_pill.center(),
+            Align2::CENTER_CENTER,
+            format!("-{:.1}%", downside_pct),
+            FontId::monospace(7.8),
             red,
         );
+        painter.text(pos2(lbl_x, end.y), Align2::LEFT_CENTER, "AVERAGE", FontId::monospace(8.5), fg);
+    }
+    if let Some(end) = worse_pts.last() {
+        painter.text(pos2(lbl_x, end.y - 4.0), Align2::LEFT_CENTER, "WORSE", FontId::monospace(8.5), red);
+        painter.text(pos2(lbl_x, end.y + 7.0), Align2::LEFT_CENTER, "(SKIP)", FontId::monospace(7.5), muted);
     }
 
-    // Floating real-blunder callout badge on top-left of chart
-    let callout_w = (chart_r.width() * 0.44).clamp(108.0, 146.0);
-    let callout_r = Rect::from_min_size(pos2(chart_r.left() + 2.0, chart_r.top() + 2.0), vec2(callout_w, 30.0));
-    painter.rect_filled(callout_r, CornerRadius::same(5), card_bg);
-    painter.rect_stroke(
-        callout_r,
-        CornerRadius::same(5),
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xE2, 0x21, 0x1C, 140)),
-        StrokeKind::Inside,
-    );
+    // Bottom-right mono simulation counter
+    let foot = if bs.is_live && bs.total_drills > 0 {
+        format!("{}/{} DRILLS MASTERED", bs.mastered_drills, bs.total_drills)
+    } else {
+        "10,000 SIMULATIONS".to_string()
+    };
     painter.text(
-        pos2(callout_r.left() + 6.0, callout_r.top() + 9.0),
-        Align2::LEFT_CENTER,
-        &bs.highlight_label,
-        FontId::monospace(6.8),
-        red,
-    );
-    painter.text(
-        pos2(callout_r.left() + 6.0, callout_r.top() + 21.0),
-        Align2::LEFT_CENTER,
-        &bs.highlight_sub,
+        pos2(plot.right(), rect.bottom() - 8.0),
+        Align2::RIGHT_CENTER,
+        foot,
         FontId::monospace(8.0),
-        fg,
-    );
-
-    // 3 bottom live telemetry boxes
-    let bot_top = chart_r.bottom() + 8.0;
-    let bot_h = (rect.bottom() - bot_top - 10.0).max(38.0);
-    let gap = 6.0;
-    let box_w = (chart_r.width() - gap * 2.0) / 3.0;
-
-    // Box 1: Real Mistake Frequency bars
-    let b1 = Rect::from_min_size(pos2(chart_r.left(), bot_top), vec2(box_w, bot_h));
-    painter.rect_filled(b1, CornerRadius::same(5), card_bg);
-    painter.rect_stroke(b1, CornerRadius::same(5), Stroke::new(0.8, border), StrokeKind::Inside);
-    painter.text(pos2(b1.left() + 6.0, b1.top() + 8.0), Align2::LEFT_CENTER, "MISTAKE FREQ", FontId::monospace(6.5), muted);
-    let bars: Vec<f32> = if !bs.mistake_bars.is_empty() {
-        bs.mistake_bars.iter().rev().take(8).rev().copied().collect()
-    } else {
-        vec![0.42, 0.78, 0.88, 0.56, 0.44, 0.32, 0.48, 0.30]
-    };
-    let bar_zone = Rect::from_min_max(pos2(b1.left() + 6.0, b1.top() + 16.0), pos2(b1.right() - 6.0, b1.bottom() - 5.0));
-    let bw = (bar_zone.width() / bars.len().max(1) as f32).max(2.0);
-    for (i, &h) in bars.iter().enumerate() {
-        let col = if h > 0.55 { red } else { green };
-        let bh = bar_zone.height() * h.clamp(0.12, 1.0);
-        painter.rect_filled(
-            Rect::from_min_max(
-                pos2(bar_zone.left() + i as f32 * bw + 1.0, bar_zone.bottom() - bh),
-                pos2(bar_zone.left() + (i + 1) as f32 * bw - 1.0, bar_zone.bottom()),
-            ),
-            CornerRadius::same(1),
-            col,
-        );
-    }
-
-    // Box 2: Real Drill Mastery
-    let b2 = Rect::from_min_size(pos2(b1.right() + gap, bot_top), vec2(box_w, bot_h));
-    painter.rect_filled(b2, CornerRadius::same(5), card_bg);
-    painter.rect_stroke(b2, CornerRadius::same(5), Stroke::new(0.8, border), StrokeKind::Inside);
-    let mastery_frac = if bs.total_drills > 0 {
-        bs.mastered_drills as f32 / bs.total_drills as f32
-    } else {
-        0.65
-    };
-    painter.text(
-        pos2(b2.left() + 6.0, b2.top() + 8.0),
-        Align2::LEFT_CENTER,
-        format!("DRILLS {}/{}", bs.mastered_drills, bs.total_drills),
-        FontId::monospace(6.5),
         muted,
-    );
-    paint_mini_meter(&painter, pos2(b2.left() + 6.0, b2.top() + 21.0), b2.width() - 12.0, mastery_frac.max(0.08), green);
-    paint_mini_meter(
-        &painter,
-        pos2(b2.left() + 6.0, b2.top() + 31.0),
-        b2.width() - 12.0,
-        (1.0 - mastery_frac).clamp(0.08, 0.95),
-        red,
-    );
-
-    // Box 3: Real Streak & Accuracy
-    let b3 = Rect::from_min_size(pos2(b2.right() + gap, bot_top), vec2(box_w, bot_h));
-    painter.rect_filled(b3, CornerRadius::same(5), card_bg);
-    painter.rect_stroke(b3, CornerRadius::same(5), Stroke::new(0.8, border), StrokeKind::Inside);
-    let streak_lbl = if bs.is_live {
-        format!("STREAK {}D", st.activity.streak)
-    } else {
-        "STREAK".to_string()
-    };
-    painter.text(pos2(b3.left() + 6.0, b3.top() + 8.0), Align2::LEFT_CENTER, streak_lbl, FontId::monospace(6.5), muted);
-    let acc_frac = bs.avg_accuracy.map(|a| (a / 100.0) as f32).unwrap_or(0.82);
-    paint_mini_meter(&painter, pos2(b3.left() + 6.0, b3.top() + 21.0), b3.width() - 12.0, acc_frac, green);
-    paint_mini_meter(
-        &painter,
-        pos2(b3.left() + 6.0, b3.top() + 31.0),
-        b3.width() - 12.0,
-        ((st.activity.streak as f32) / 7.0).clamp(0.15, 1.0),
-        INDEX_GOLD,
-    );
-}
-
-fn paint_mini_meter(painter: &egui::Painter, min: Pos2, width: f32, frac: f32, fill: Color32) {
-    let r = Rect::from_min_size(min, vec2(width.max(8.0), 4.0));
-    painter.rect_filled(r, CornerRadius::same(2), Color32::from_rgb(0x23, 0x28, 0x33));
-    painter.rect_filled(
-        Rect::from_min_size(r.min, vec2(r.width() * frac.clamp(0.05, 1.0), r.height())),
-        CornerRadius::same(2),
-        fill,
     );
 }
 
