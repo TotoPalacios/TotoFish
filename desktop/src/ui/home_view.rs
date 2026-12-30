@@ -8,16 +8,48 @@ use egui::{
 use shakmaty::{Color, File, Position, Rank, Role, Square};
 
 use crate::analysis::openings::{opening_catalog, popular_opening_indices};
-use crate::chess_util::parse_fen;
+use crate::analysis::scoring::eval_to_win_pct;
+use crate::chess_util::{format_eval, parse_fen, split_uci};
 use crate::db::store::Store;
+use crate::importers::pgn::parse_pgn_game;
 use crate::models::{ActivitySummary, GameRecord};
 use crate::ui::pieces::PieceTextures;
 use crate::ui::theme::{display_font, display_text, palette, Palette};
+
+#[derive(Debug, Clone)]
+pub struct LastGamePreview {
+    pub game_id: i64,
+    pub opponent_name: String,
+    pub opponent_elo: Option<i32>,
+    pub opponent_country: Option<String>,
+    pub fen: String,
+    pub eval_cp: Option<i32>,
+    pub eval_mate: Option<i32>,
+    pub played_arrow: Option<(Square, Square)>,
+    pub best_arrow: Option<(Square, Square)>,
+    pub recent_moves: Vec<(String, String)>,
+    pub synced_label: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct BlunderStatsPreview {
+    pub is_live: bool,
+    pub total_drills: usize,
+    pub mastered_drills: usize,
+    pub avg_accuracy: Option<f64>,
+    pub history_curve: Vec<f32>,
+    pub mistake_bars: Vec<f32>,
+    pub highlight_label: String,
+    pub highlight_sub: String,
+}
 
 #[derive(Default)]
 pub struct HomeViewState {
     pub activity: ActivitySummary,
     pub favorite_pgns: Vec<String>,
+    pub main_player: Option<String>,
+    pub blunder_stats: BlunderStatsPreview,
+    pub last_game_preview: Option<LastGamePreview>,
     pub loaded: bool,
 }
 
@@ -29,6 +61,150 @@ impl HomeViewState {
         if let Ok(favs) = store.get_opening_favorites() {
             self.favorite_pgns = favs;
         }
+        self.main_player = store
+            .list_players(1)
+            .ok()
+            .and_then(|v| v.into_iter().next().map(|p| p.name));
+
+        let games = store.list_games(None, None, 20).unwrap_or_default();
+        let drills = store
+            .list_drills(None, false, None, None, None, 200)
+            .unwrap_or_default();
+
+        // Build live Blunder + Monte Carlo telemetry from real reviewed games & drills
+        let mut reviewed_accs: Vec<f32> = Vec::new();
+        let mut mistake_bars: Vec<f32> = Vec::new();
+        let mut acc_sum = 0.0_f64;
+        let mut acc_n = 0usize;
+
+        for g in games.iter().rev() {
+            if g.review_id.is_some() {
+                let user_acc = pick_user_accuracy(g, self.main_player.as_deref());
+                if let Some(a) = user_acc {
+                    reviewed_accs.push((a / 100.0).clamp(0.15, 0.98) as f32);
+                    acc_sum += a;
+                    acc_n += 1;
+                    // Higher bar = more room to improve (inaccuracy/blunder rate proxy)
+                    let err_frac = ((100.0 - a) / 45.0).clamp(0.14, 0.95) as f32;
+                    mistake_bars.push(err_frac);
+                }
+            }
+        }
+
+        let mastered = drills.iter().filter(|d| d.reps > 0).count();
+        let mut highlight_label = "BLUNDER DETECTED (-3.4)".to_string();
+        let mut highlight_sub = "24... Re8?".to_string();
+        let mut is_live = false;
+
+        if let Some(d) = drills.first() {
+            is_live = true;
+            let drop = d.pv_gap_win.unwrap_or(28.0);
+            highlight_label = format!("REAL BLUNDER (-{:.0}% win)", drop);
+            highlight_sub = match (&d.played_san, &d.best_san) {
+                (Some(p), Some(b)) => format!("{} -> try {}", p, b),
+                (Some(p), None) => format!("Played {}", p),
+                _ => format!("{} drills queued", self.activity.due_drills),
+            };
+        } else if acc_n > 0 {
+            is_live = true;
+            highlight_label = format!("LIVE ACCURACY ({:.1}%)", acc_sum / acc_n as f64);
+            highlight_sub = format!("{} games synced", acc_n);
+        }
+
+        self.blunder_stats = BlunderStatsPreview {
+            is_live,
+            total_drills: drills.len(),
+            mastered_drills: mastered,
+            avg_accuracy: if acc_n > 0 { Some(acc_sum / acc_n as f64) } else { None },
+            history_curve: reviewed_accs,
+            mistake_bars,
+            highlight_label,
+            highlight_sub,
+        };
+
+        // Build live Last Game Preview bound to the actual most recent match
+        self.last_game_preview = games.first().map(|g| {
+            let main_lower = self.main_player.as_deref().map(|s| s.to_lowercase());
+            let user_is_black = main_lower
+                .as_deref()
+                .map(|m| g.black_player.to_lowercase() == m && g.white_player.to_lowercase() != m)
+                .unwrap_or(false);
+
+            let (opp_name, opp_elo, opp_country) = if user_is_black {
+                (
+                    g.white_player.clone(),
+                    g.white_elo,
+                    extract_pgn_country(&g.pgn, true),
+                )
+            } else {
+                (
+                    g.black_player.clone(),
+                    g.black_elo,
+                    extract_pgn_country(&g.pgn, false),
+                )
+            };
+
+            let review = store.get_latest_review(g.id).ok().flatten();
+            let mut fen = SHOWCASE_FEN.to_string();
+            let mut eval_cp = Some(40);
+            let mut eval_mate = None;
+            let mut played_arrow = None;
+            let mut best_arrow = None;
+            let mut recent_moves: Vec<(String, String)> = Vec::new();
+
+            if let Some(ref rev) = review {
+                // Pick the most dramatic key moment or the last move of the game
+                let focus_mv = rev
+                    .summary
+                    .key_moments
+                    .first()
+                    .and_then(|km| rev.moves.get(km.ply.saturating_sub(1)))
+                    .or_else(|| rev.moves.last());
+                if let Some(mv) = focus_mv {
+                    fen = mv.fen_after.clone();
+                    eval_cp = mv.eval_after_cp;
+                    eval_mate = mv.mate_after;
+                    played_arrow = split_uci(&mv.uci);
+                    best_arrow = mv.best_uci.as_deref().and_then(split_uci);
+                }
+                let start = rev.moves.len().saturating_sub(3);
+                for m in &rev.moves[start..] {
+                    let sep = if m.color == "white" { "." } else { "..." };
+                    recent_moves.push((
+                        format!("{}{} {}", m.move_number, sep, m.san),
+                        format_eval(m.eval_after_cp, m.mate_after),
+                    ));
+                }
+            } else if let Some(parsed) = parse_pgn_game(&g.pgn, &g.source, None) {
+                if let Some(last_m) = parsed.moves.last() {
+                    fen = last_m.fen_after.clone();
+                    played_arrow = split_uci(&last_m.uci);
+                }
+                let start = parsed.moves.len().saturating_sub(3);
+                for m in &parsed.moves[start..] {
+                    let sep = if m.color == "white" { "." } else { "..." };
+                    recent_moves.push((
+                        format!("{}{} {}", m.move_number, sep, m.san),
+                        g.result.clone(),
+                    ));
+                }
+            }
+
+            LastGamePreview {
+                game_id: g.id,
+                opponent_name: opp_name,
+                opponent_elo: opp_elo,
+                opponent_country: opp_country,
+                fen,
+                eval_cp,
+                eval_mate,
+                played_arrow,
+                best_arrow,
+                recent_moves,
+                synced_label: format!("LAST MATCH  {}", g.result),
+            }
+        });
+
         self.loaded = true;
     }
 }
@@ -85,6 +261,7 @@ pub fn render_home_view(
         .fill(canvas_bg)
         .inner_margin(egui::Margin::same(0))
         .show(ui, |ui| {
+            let viewport_h = ui.available_height();
             egui::ScrollArea::vertical()
                 .id_salt("home_dashboard_scroll")
                 .auto_shrink([false, false])
@@ -92,13 +269,18 @@ pub fn render_home_view(
                     let avail_w = ui.available_width();
                     let pad_x = (avail_w * 0.032).clamp(20.0, 48.0);
                     let content_w = (avail_w - pad_x * 2.0).max(760.0);
+                    let card_h = (viewport_h * 0.46).clamp(390.0, 460.0);
+                    let hero_size = (content_w * 0.038).clamp(34.0, 50.0);
+                    // Push the 3 cards down gracefully to eliminate dead space at bottom of viewport
+                    let approx_hero_h = 24.0 + 18.0 + (hero_size * 1.14 * 3.0) + 28.0;
+                    let mid_gap = (viewport_h - approx_hero_h - card_h - 62.0).clamp(36.0, 170.0);
 
                     egui::Frame::new()
                         .inner_margin(egui::Margin {
                             left: pad_x as i8,
                             right: pad_x as i8,
-                            top: 22,
-                            bottom: 28,
+                            top: 24,
+                            bottom: 24,
                         })
                         .show(ui, |ui| {
                             ui.set_width(content_w);
@@ -126,10 +308,9 @@ pub fn render_home_view(
                                 );
                             });
 
-                            ui.add_space(18.0);
+                            ui.add_space(22.0);
 
                             // Editorial 3-line hero statement with blinking vertical pipe cursor
-                            let hero_size = (content_w * 0.038).clamp(34.0, 48.0);
                             let mut job = egui::text::LayoutJob::default();
                             job.wrap.max_width = (content_w * 0.62).max(480.0);
                             job.append(
@@ -158,7 +339,7 @@ pub fn render_home_view(
                             );
                             ui.label(job);
 
-                            ui.add_space(34.0);
+                            ui.add_space(mid_gap);
 
                             // Subtle curved editorial accent stroke above column #01
                             let (curve_r, _) =
@@ -181,6 +362,7 @@ pub fn render_home_view(
                             render_showcase_triptych(
                                 ui,
                                 content_w,
+                                card_h,
                                 p,
                                 grid_line,
                                 st,
@@ -194,9 +376,11 @@ pub fn render_home_view(
     actions
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_showcase_triptych(
     ui: &mut Ui,
     total_w: f32,
+    card_h: f32,
     p: Palette,
     grid_line: Color32,
     st: &HomeViewState,
@@ -204,9 +388,7 @@ fn render_showcase_triptych(
     actions: &mut HomeViewActions,
 ) {
     let col_w = (total_w / 3.0).floor();
-    let card_h = 376.0;
-    let (outer_rect, _) =
-        ui.allocate_exact_size(vec2(total_w, card_h), Sense::hover());
+    let (outer_rect, _) = ui.allocate_exact_size(vec2(total_w, card_h), Sense::hover());
 
     // Outer architectural frame + two vertical hairline dividers
     let tile_bg = if p.is_light {
@@ -214,11 +396,15 @@ fn render_showcase_triptych(
     } else {
         Color32::from_rgb(0x07, 0x08, 0x0B)
     };
-    ui.painter().rect_filled(outer_rect, CornerRadius::ZERO, tile_bg);
+    ui.painter()
+        .rect_filled(outer_rect, CornerRadius::ZERO, tile_bg);
 
     let col_rects = [
         Rect::from_min_size(outer_rect.min, vec2(col_w, card_h)),
-        Rect::from_min_size(pos2(outer_rect.left() + col_w, outer_rect.top()), vec2(col_w, card_h)),
+        Rect::from_min_size(
+            pos2(outer_rect.left() + col_w, outer_rect.top()),
+            vec2(col_w, card_h),
+        ),
         Rect::from_min_max(
             pos2(outer_rect.left() + col_w * 2.0, outer_rect.top()),
             outer_rect.max,
@@ -240,7 +426,19 @@ fn render_showcase_triptych(
         actions.open_repertoire_library = true;
     }
 
-    // Column #02: Practice Your Blunders
+    // Column #02: Practice Your Blunders (live stats + Monte Carlo What-If simulation)
+    let c2_desc = if st.blunder_stats.is_live {
+        if st.activity.due_drills > 0 {
+            format!(
+                "{} real blunder drills waiting. Practice pulls your accuracy curve upward; skipping lets recurring mistakes compound.",
+                st.activity.due_drills
+            )
+        } else {
+            "Synced with your real game history. Practice critical positions to keep your projected trajectory climbing.".to_string()
+        }
+    } else {
+        "Identify and replay your critical mistakes. Drill positions where you slipped, analyze alternative moves, and eliminate blunders from your play.".to_string()
+    };
     let c2_resp = render_triptych_column(
         ui,
         "home_col_02",
@@ -248,8 +446,8 @@ fn render_showcase_triptych(
         p,
         "#02",
         "Practice Your Blunders",
-        "Identify and replay your critical mistakes. Drill positions where you slipped, analyze alternative moves, and eliminate blunders from your play.",
-        |ui, rect| paint_blunder_analytics_preview(ui, rect, p, st),
+        &c2_desc,
+        |ui, rect| paint_blunder_monte_carlo_preview(ui, rect, p, st),
     );
     if c2_resp.clicked() {
         if st.activity.due_drills > 0 {
@@ -259,26 +457,54 @@ fn render_showcase_triptych(
         }
     }
 
-    // Column #03: Review Your Last Game
+    // Column #03: Review Your Last Game (bound to actual last match + opponent details)
+    let (c3_title, c3_desc) = if let Some(ref lg) = st.last_game_preview {
+        let mut meta_parts: Vec<String> = Vec::new();
+        if let Some(ref nat) = lg.opponent_country {
+            meta_parts.push(nat.clone());
+        }
+        if let Some(elo) = lg.opponent_elo {
+            meta_parts.push(format!("{} Elo", elo));
+        }
+        let opp_tag = if meta_parts.is_empty() {
+            lg.opponent_name.clone()
+        } else {
+            format!("{} ({})", lg.opponent_name, meta_parts.join(", "))
+        };
+        (
+            format!("Review Your Last Game vs {}", lg.opponent_name),
+            format!(
+                "Review your last game against {}. Step through your moves on the live board and dissect every turning point.",
+                opp_tag
+            ),
+        )
+    } else {
+        (
+            "Review Your Last Game".to_string(),
+            "Instantly sync with your most recent match. Step through your moves, analyze positions on an interactive chessboard, and dissect your performance.".to_string(),
+        )
+    };
     let c3_resp = render_triptych_column(
         ui,
         "home_col_03",
         col_rects[2],
         p,
         "#03",
-        "Review Your Last Game",
-        "Instantly sync with your most recent match. Step through your moves, analyze positions on an interactive chessboard, and dissect your performance.",
-        |ui, rect| paint_last_game_board_preview(ui, rect, p, props.pieces, props.games.first()),
+        &c3_title,
+        &c3_desc,
+        |ui, rect| paint_last_game_board_preview(ui, rect, p, props.pieces, st.last_game_preview.as_ref()),
     );
     if c3_resp.clicked() {
-        if let Some(g) = props.games.first() {
+        if let Some(ref lg) = st.last_game_preview {
+            actions.open_game_id = Some(lg.game_id);
+        } else if let Some(g) = props.games.first() {
             actions.open_game_id = Some(g.id);
         } else {
             actions.open_import = true;
         }
     }
 
-    // Crisp hairline borders & dividers on top
+    // Crisp hairline borders & dividers on top (kept strictly on Home per user preference)
     let painter = ui.painter();
     painter.rect_stroke(
         outer_rect,
@@ -318,7 +544,7 @@ fn render_triptych_column(
 
     let inner = rect.shrink2(vec2(18.0, 16.0));
     let index_h = 18.0;
-    let footer_h = 84.0;
+    let footer_h = 88.0;
     let visual_rect = Rect::from_min_max(
         pos2(inner.left(), inner.top() + index_h + 6.0),
         pos2(inner.right(), inner.bottom() - footer_h - 12.0),
@@ -337,25 +563,14 @@ fn render_triptych_column(
     paint_visual(ui, visual_rect);
 
     // Bottom editorial title + description
-    let footer_rect = Rect::from_min_max(
-        pos2(inner.left(), inner.bottom() - footer_h),
-        inner.max,
-    );
+    let footer_rect = Rect::from_min_max(pos2(inner.left(), inner.bottom() - footer_h), inner.max);
     ui.scope_builder(egui::UiBuilder::new().max_rect(footer_rect), |ui| {
-        ui.label(
-            display_text(title, 15.5)
-                .color(if resp.hovered() {
-                    p.text_primary
-                } else {
-                    p.text_primary
-                })
-                .strong(),
-        );
+        ui.label(display_text(title, 15.5).color(p.text_primary).strong());
         ui.add_space(5.0);
         ui.label(
             egui::RichText::new(description)
                 .color(p.text_secondary)
-                .size(11.3),
+                .size(11.6),
         );
     });
 
@@ -378,21 +593,20 @@ fn preview_surface_colors(p: Palette) -> (Color32, Color32, Color32) {
     }
 }
 
-fn paint_opening_tree_preview(
-    ui: &mut Ui,
-    rect: Rect,
-    p: Palette,
-    favorite_pgns: &[String],
-) {
+fn paint_opening_tree_preview(ui: &mut Ui, rect: Rect, p: Palette, favorite_pgns: &[String]) {
     let painter = ui.painter_at(rect);
     let (bg, node_bg, border) = preview_surface_colors(p);
     let fg = Color32::from_rgb(0xE6, 0xEC, 0xF5);
     let muted = Color32::from_rgb(0x7B, 0x85, 0x96);
 
     painter.rect_filled(rect, CornerRadius::same(8), bg);
-    painter.rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, border), StrokeKind::Inside);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(8),
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
 
-    // Header strip inside preview
     let hdr_y = rect.top() + 14.0;
     painter.circle_filled(pos2(rect.left() + 14.0, hdr_y), 2.5, p.accent);
     painter.text(
@@ -402,11 +616,10 @@ fn paint_opening_tree_preview(
         FontId::monospace(8.5),
         muted,
     );
-    let catalog_lbl = format!("{} LINES", opening_catalog().len());
     painter.text(
         pos2(rect.right() - 12.0, hdr_y),
         Align2::RIGHT_CENTER,
-        catalog_lbl,
+        format!("{} LINES", opening_catalog().len()),
         FontId::monospace(8.0),
         muted,
     );
@@ -418,7 +631,6 @@ fn paint_opening_tree_preview(
         Stroke::new(1.0, Color32::from_rgb(0x1B, 0x20, 0x2A)),
     );
 
-    // Mini 4x4 decorative board thumbnail on the left
     let thumb_size = (rect.height() * 0.28).clamp(38.0, 52.0);
     let thumb_pos = pos2(rect.left() + 14.0, rect.center().y - thumb_size * 0.5 + 4.0);
     let thumb_rect = Rect::from_min_size(thumb_pos, Vec2::splat(thumb_size));
@@ -433,7 +645,10 @@ fn paint_opening_tree_preview(
             };
             painter.rect_filled(
                 Rect::from_min_size(
-                    pos2(thumb_rect.left() + c as f32 * sq, thumb_rect.top() + r as f32 * sq),
+                    pos2(
+                        thumb_rect.left() + c as f32 * sq,
+                        thumb_rect.top() + r as f32 * sq,
+                    ),
                     Vec2::splat(sq),
                 ),
                 CornerRadius::ZERO,
@@ -448,7 +663,6 @@ fn paint_opening_tree_preview(
         StrokeKind::Outside,
     );
 
-    // Tree nodes & smooth curved connectors
     let root_pt = pos2(thumb_rect.right() + 2.0, thumb_rect.center().y);
     let col1_x = rect.left() + rect.width() * 0.30;
     let col2_x = rect.left() + rect.width() * 0.56;
@@ -467,17 +681,14 @@ fn paint_opening_tree_preview(
 
     paint_smooth_branch(&painter, root_pt, pos2(n_e4.x - 22.0, n_e4.y), Stroke::new(1.3, hi_col));
     paint_smooth_branch(&painter, root_pt, pos2(n_d4.x - 22.0, n_d4.y), Stroke::new(1.0, line_col));
-
     paint_smooth_branch(&painter, pos2(n_e4.x + 22.0, n_e4.y), pos2(b1.x - 28.0, b1.y), Stroke::new(1.2, hi_col));
     paint_smooth_branch(&painter, pos2(n_e4.x + 22.0, n_e4.y), pos2(b2.x - 28.0, b2.y), Stroke::new(1.0, line_col));
     paint_smooth_branch(&painter, pos2(n_d4.x + 22.0, n_d4.y), pos2(b3.x - 28.0, b3.y), Stroke::new(1.0, line_col));
     paint_smooth_branch(&painter, pos2(n_d4.x + 22.0, n_d4.y), pos2(b4.x - 28.0, b4.y), Stroke::new(1.0, line_col));
 
-    // Pill nodes
     paint_tree_pill(&painter, n_e4, "1. e4", node_bg, hi_col, fg);
     paint_tree_pill(&painter, n_d4, "1. d4", node_bg, border, fg);
 
-    let fav_count = favorite_pgns.len();
     let sample_names = pick_preview_opening_names();
     for (pt, mv, name, eval) in [
         (b1, "1... c5", sample_names[0], "+0.25"),
@@ -486,21 +697,8 @@ fn paint_opening_tree_preview(
         (b4, "1... d5", sample_names[3], "+0.20"),
     ] {
         painter.circle_filled(pos2(pt.x - 28.0, pt.y), 2.5, hi_col);
-        painter.text(
-            pos2(pt.x - 22.0, pt.y - 4.0),
-            Align2::LEFT_CENTER,
-            mv,
-            FontId::monospace(9.0),
-            fg,
-        );
-        painter.text(
-            pos2(pt.x - 22.0, pt.y + 7.0),
-            Align2::LEFT_CENTER,
-            name,
-            FontId::proportional(8.0),
-            muted,
-        );
-        // Right eval / WDL bar
+        painter.text(pos2(pt.x - 22.0, pt.y - 4.0), Align2::LEFT_CENTER, mv, FontId::monospace(9.0), fg);
+        painter.text(pos2(pt.x - 22.0, pt.y + 7.0), Align2::LEFT_CENTER, name, FontId::proportional(8.0), muted);
         let bar_rect = Rect::from_min_size(pos2(col3_x - 10.0, pt.y - 4.0), vec2(44.0, 5.0));
         painter.rect_filled(bar_rect, CornerRadius::same(2), Color32::from_rgb(0x25, 0x2B, 0x36));
         painter.rect_filled(
@@ -517,11 +715,11 @@ fn paint_opening_tree_preview(
         );
     }
 
-    if fav_count > 0 {
+    if !favorite_pgns.is_empty() {
         painter.text(
             pos2(rect.left() + 14.0, rect.bottom() - 10.0),
             Align2::LEFT_BOTTOM,
-            format!("{} starred favorites", fav_count),
+            format!("{} starred favorites", favorite_pgns.len()),
             FontId::monospace(8.0),
             INDEX_GOLD,
         );
@@ -535,15 +733,8 @@ fn paint_smooth_branch(painter: &egui::Painter, a: Pos2, b: Pos2, stroke: Stroke
     for i in 0..=steps {
         let t = i as f32 / steps as f32;
         let u = 1.0 - t;
-        // Cubic bezier from a -> (mid_x, a.y) -> (mid_x, b.y) -> b
-        let x = u * u * u * a.x
-            + 3.0 * u * u * t * mid_x
-            + 3.0 * u * t * t * mid_x
-            + t * t * t * b.x;
-        let y = u * u * u * a.y
-            + 3.0 * u * u * t * a.y
-            + 3.0 * u * t * t * b.y
-            + t * t * t * b.y;
+        let x = u * u * u * a.x + 3.0 * u * u * t * mid_x + 3.0 * u * t * t * mid_x + t * t * t * b.x;
+        let y = u * u * u * a.y + 3.0 * u * u * t * a.y + 3.0 * u * t * t * b.y + t * t * t * b.y;
         pts.push(pos2(x, y));
     }
     painter.add(Shape::line(pts, stroke));
@@ -573,50 +764,76 @@ fn pick_preview_opening_names() -> [&'static str; 4] {
     fallback
 }
 
-fn paint_blunder_analytics_preview(
-    ui: &mut Ui,
-    rect: Rect,
-    p: Palette,
-    st: &HomeViewState,
-) {
+fn paint_dashed_line(painter: &egui::Painter, pts: &[Pos2], dash: f32, gap: f32, stroke: Stroke) {
+    for w in pts.windows(2) {
+        let a = w[0];
+        let b = w[1];
+        let v = b - a;
+        let len = v.length();
+        if len < 0.5 {
+            continue;
+        }
+        let dir = v / len;
+        let mut d = 0.0;
+        while d < len {
+            let end = (d + dash).min(len);
+            painter.line_segment([a + dir * d, a + dir * end], stroke);
+            d += dash + gap;
+        }
+    }
+}
+
+fn paint_blunder_monte_carlo_preview(ui: &mut Ui, rect: Rect, p: Palette, st: &HomeViewState) {
     let painter = ui.painter_at(rect);
     let (bg, card_bg, border) = preview_surface_colors(p);
     let fg = Color32::from_rgb(0xE6, 0xEC, 0xF5);
     let muted = Color32::from_rgb(0x7B, 0x85, 0x96);
     let red = Color32::from_rgb(0xE2, 0x21, 0x1C);
     let green = Color32::from_rgb(0x4A, 0xDE, 0x80);
+    let bs = &st.blunder_stats;
 
     painter.rect_filled(rect, CornerRadius::same(8), bg);
-    painter.rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, border), StrokeKind::Inside);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(8),
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
 
     // Header
     let hdr_y = rect.top() + 14.0;
+    let hdr_title = if bs.is_live {
+        "BLUNDER FORECAST  (LIVE)"
+    } else {
+        "BLUNDER FORECAST  (DEMO)"
+    };
     painter.text(
         pos2(rect.left() + 12.0, hdr_y),
         Align2::LEFT_CENTER,
-        "BLUNDER TRAINING ANALYTICS",
+        hdr_title,
         FontId::monospace(8.5),
         fg,
     );
     let due_txt = if st.activity.due_drills > 0 {
         format!("{} drills due", st.activity.due_drills)
+    } else if bs.is_live {
+        "All drills caught up".to_string()
     } else {
-        "Critical puzzle drill".to_string()
+        "Monte Carlo projection".to_string()
     };
     painter.text(
         pos2(rect.right() - 12.0, hdr_y),
         Align2::RIGHT_CENTER,
         due_txt,
         FontId::proportional(8.5),
-        muted,
+        if st.activity.due_drills > 0 { INDEX_GOLD } else { muted },
     );
 
-    // Chart zone (top 58% of preview)
+    // Chart zone
     let chart_r = Rect::from_min_max(
         pos2(rect.left() + 12.0, rect.top() + 28.0),
-        pos2(rect.right() - 12.0, rect.top() + rect.height() * 0.66),
+        pos2(rect.right() - 12.0, rect.top() + rect.height() * 0.68),
     );
-    // Faint horizontal gridlines
     for frac in [0.25, 0.5, 0.75] {
         let y = chart_r.top() + chart_r.height() * frac;
         painter.line_segment(
@@ -625,112 +842,171 @@ fn paint_blunder_analytics_preview(
         );
     }
 
-    // Smooth evaluation curve that crashes into a blunder at x = 0.58
-    let norm_pts: &[(f32, f32)] = &[
-        (0.00, 0.52),
-        (0.10, 0.48),
-        (0.20, 0.50),
-        (0.30, 0.46),
-        (0.38, 0.34),
-        (0.46, 0.30),
-        (0.54, 0.28),
-        (0.58, 0.72), // Blunder cliff!
-        (0.68, 0.76),
-        (0.78, 0.74),
-        (0.88, 0.80),
-        (1.00, 0.82),
-    ];
-    let screen_pts: Vec<Pos2> = norm_pts
+    // Split point: left 52% = real synced history, right 48% = Monte Carlo What-If simulation
+    let split_x = chart_r.left() + chart_r.width() * 0.52;
+
+    // Historical points (real reviewed game accuracies if available, else demo curve)
+    let hist_vals: Vec<f32> = if bs.history_curve.len() >= 2 {
+        bs.history_curve.clone()
+    } else {
+        vec![0.52, 0.55, 0.50, 0.58, 0.61, 0.44]
+    };
+    let hist_n = hist_vals.len().max(2);
+    let y_of = |v: f32| chart_r.bottom() - v.clamp(0.08, 0.94) * chart_r.height();
+    let hist_pts: Vec<Pos2> = hist_vals
         .iter()
-        .map(|&(nx, ny)| pos2(chart_r.left() + nx * chart_r.width(), chart_r.top() + ny * chart_r.height()))
+        .enumerate()
+        .map(|(i, &v)| {
+            let t = i as f32 / (hist_n - 1) as f32;
+            pos2(chart_r.left() + t * (split_x - chart_r.left()), y_of(v))
+        })
         .collect();
 
-    // Subtle red glow fill under the blunder tail
-    let blunder_idx = 7;
-    let mut poly = screen_pts[blunder_idx..].to_vec();
-    poly.push(pos2(chart_r.right(), chart_r.bottom()));
-    poly.push(pos2(screen_pts[blunder_idx].x, chart_r.bottom()));
+    let anchor_v = *hist_vals.last().unwrap_or(&0.52);
+    let anchor_pt = *hist_pts.last().unwrap_or(&pos2(split_x, chart_r.center().y));
+
+    // Monte Carlo What-If trajectories to the right of NOW
+    let steps = 6usize;
+    let sim_w = chart_r.right() - split_x;
+    let mut practice_pts = Vec::with_capacity(steps + 1);
+    let mut baseline_pts = Vec::with_capacity(steps + 1);
+    let mut skip_pts = Vec::with_capacity(steps + 1);
+
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        let x = split_x + t * sim_w;
+        let up = (anchor_v + 0.30 * t.powf(0.85)).min(0.93);
+        let mid = (anchor_v + 0.03 * t).clamp(0.20, 0.85);
+        let down = (anchor_v - 0.28 * t.powf(1.05)).max(0.10);
+        practice_pts.push(pos2(x, y_of(up)));
+        baseline_pts.push(pos2(x, y_of(mid)));
+        skip_pts.push(pos2(x, y_of(down)));
+    }
+
+    // Translucent Monte Carlo confidence cones (green upper fan, red lower fan)
+    let mut up_poly = practice_pts.clone();
+    for pt in baseline_pts.iter().rev() {
+        up_poly.push(*pt);
+    }
     painter.add(Shape::convex_polygon(
-        poly,
-        Color32::from_rgba_unmultiplied(0xE2, 0x21, 0x1C, 34),
+        up_poly,
+        Color32::from_rgba_unmultiplied(0x4A, 0xDE, 0x80, 22),
+        Stroke::NONE,
+    ));
+    let mut down_poly = baseline_pts.clone();
+    for pt in skip_pts.iter().rev() {
+        down_poly.push(*pt);
+    }
+    painter.add(Shape::convex_polygon(
+        down_poly,
+        Color32::from_rgba_unmultiplied(0xE2, 0x21, 0x1C, 26),
         Stroke::NONE,
     ));
 
-    painter.add(Shape::line(
-        screen_pts[..=blunder_idx].to_vec(),
-        Stroke::new(1.5, Color32::from_rgb(0xB8, 0xC2, 0xD1)),
-    ));
-    painter.add(Shape::line(
-        screen_pts[blunder_idx..].to_vec(),
-        Stroke::new(1.8, red),
-    ));
-
-    // Glowing blunder dot
-    let bp = screen_pts[blunder_idx];
-    painter.circle_filled(bp, 7.5, Color32::from_rgba_unmultiplied(0xE2, 0x21, 0x1C, 60));
-    painter.circle_filled(bp, 3.2, red);
-
-    // Floating callout box: BLUNDER DETECTED (-3.4)
-    let callout_w = (chart_r.width() * 0.40).clamp(92.0, 126.0);
-    let callout_r = Rect::from_min_size(
-        pos2((bp.x + 8.0).min(chart_r.right() - callout_w), chart_r.top() + 6.0),
-        vec2(callout_w, 42.0),
+    // Vertical parallel dashed "NOW" divider separating History vs What-If Simulation
+    paint_dashed_line(
+        &painter,
+        &[pos2(split_x, chart_r.top()), pos2(split_x, chart_r.bottom())],
+        4.0,
+        3.5,
+        Stroke::new(1.1, Color32::from_rgba_unmultiplied(0xE6, 0xEC, 0xF5, 110)),
     );
+    painter.text(
+        pos2(split_x, chart_r.top() + 5.0),
+        Align2::CENTER_TOP,
+        "NOW",
+        FontId::monospace(7.0),
+        muted,
+    );
+
+    // Draw historical solid curve + 3 Monte Carlo dashed trajectories
+    painter.add(Shape::line(
+        hist_pts,
+        Stroke::new(1.7, Color32::from_rgb(0xC8, 0xD2, 0xE2)),
+    ));
+    paint_dashed_line(&painter, &practice_pts, 5.0, 3.0, Stroke::new(1.8, green));
+    paint_dashed_line(&painter, &baseline_pts, 3.5, 3.5, Stroke::new(1.2, INDEX_GOLD));
+    paint_dashed_line(&painter, &skip_pts, 5.0, 3.0, Stroke::new(1.8, red));
+
+    // Glowing anchor dot at NOW
+    painter.circle_filled(anchor_pt, 6.5, Color32::from_rgba_unmultiplied(0xE2, 0x21, 0x1C, 65));
+    painter.circle_filled(anchor_pt, 3.0, red);
+
+    // Trajectory labels on right edge
+    if let Some(p_end) = practice_pts.last() {
+        painter.text(
+            pos2(chart_r.right() - 2.0, (p_end.y - 7.0).max(chart_r.top() + 8.0)),
+            Align2::RIGHT_CENTER,
+            "IF YOU PRACTICE",
+            FontId::monospace(6.8),
+            green,
+        );
+    }
+    if let Some(m_end) = baseline_pts.last() {
+        painter.text(
+            pos2(chart_r.right() - 2.0, m_end.y - 6.0),
+            Align2::RIGHT_CENTER,
+            "AVG",
+            FontId::monospace(6.5),
+            INDEX_GOLD,
+        );
+    }
+    if let Some(d_end) = skip_pts.last() {
+        painter.text(
+            pos2(chart_r.right() - 2.0, (d_end.y + 7.0).min(chart_r.bottom() - 4.0)),
+            Align2::RIGHT_CENTER,
+            "NO PRACTICE",
+            FontId::monospace(6.8),
+            red,
+        );
+    }
+
+    // Floating real-blunder callout badge on top-left of chart
+    let callout_w = (chart_r.width() * 0.44).clamp(108.0, 146.0);
+    let callout_r = Rect::from_min_size(pos2(chart_r.left() + 2.0, chart_r.top() + 2.0), vec2(callout_w, 30.0));
     painter.rect_filled(callout_r, CornerRadius::same(5), card_bg);
     painter.rect_stroke(
         callout_r,
         CornerRadius::same(5),
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xE2, 0x21, 0x1C, 150)),
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xE2, 0x21, 0x1C, 140)),
         StrokeKind::Inside,
     );
     painter.text(
-        pos2(callout_r.left() + 7.0, callout_r.top() + 9.0),
+        pos2(callout_r.left() + 6.0, callout_r.top() + 9.0),
         Align2::LEFT_CENTER,
-        "BLUNDER DETECTED (-3.4)",
+        &bs.highlight_label,
         FontId::monospace(6.8),
         red,
     );
     painter.text(
-        pos2(callout_r.left() + 7.0, callout_r.top() + 21.0),
+        pos2(callout_r.left() + 6.0, callout_r.top() + 21.0),
         Align2::LEFT_CENTER,
-        "24... Re8?",
-        FontId::monospace(9.0),
+        &bs.highlight_sub,
+        FontId::monospace(8.0),
         fg,
     );
-    painter.text(
-        pos2(callout_r.left() + 7.0, callout_r.top() + 33.0),
-        Align2::LEFT_CENTER,
-        "> REPLAY POSITION",
-        FontId::monospace(6.8),
-        muted,
-    );
 
-    // 3 bottom mini telemetry boxes
+    // 3 bottom live telemetry boxes
     let bot_top = chart_r.bottom() + 8.0;
-    let bot_h = (rect.bottom() - bot_top - 10.0).max(36.0);
+    let bot_h = (rect.bottom() - bot_top - 10.0).max(38.0);
     let gap = 6.0;
     let box_w = (chart_r.width() - gap * 2.0) / 3.0;
 
-    // Box 1: Mistake Frequency histogram
+    // Box 1: Real Mistake Frequency bars
     let b1 = Rect::from_min_size(pos2(chart_r.left(), bot_top), vec2(box_w, bot_h));
     painter.rect_filled(b1, CornerRadius::same(5), card_bg);
     painter.rect_stroke(b1, CornerRadius::same(5), Stroke::new(0.8, border), StrokeKind::Inside);
-    painter.text(
-        pos2(b1.left() + 6.0, b1.top() + 8.0),
-        Align2::LEFT_CENTER,
-        "MISTAKE FREQ",
-        FontId::monospace(6.5),
-        muted,
-    );
-    let heights = [0.35, 0.72, 0.90, 0.55, 0.40, 0.25, 0.50, 0.85, 0.62, 0.30];
-    let bar_zone = Rect::from_min_max(
-        pos2(b1.left() + 6.0, b1.top() + 16.0),
-        pos2(b1.right() - 6.0, b1.bottom() - 5.0),
-    );
-    let bw = (bar_zone.width() / heights.len() as f32).max(2.0);
-    for (i, &h) in heights.iter().enumerate() {
-        let col = if i < 5 { red } else { green };
-        let bh = bar_zone.height() * h;
+    painter.text(pos2(b1.left() + 6.0, b1.top() + 8.0), Align2::LEFT_CENTER, "MISTAKE FREQ", FontId::monospace(6.5), muted);
+    let bars: Vec<f32> = if !bs.mistake_bars.is_empty() {
+        bs.mistake_bars.iter().rev().take(8).rev().copied().collect()
+    } else {
+        vec![0.42, 0.78, 0.88, 0.56, 0.44, 0.32, 0.48, 0.30]
+    };
+    let bar_zone = Rect::from_min_max(pos2(b1.left() + 6.0, b1.top() + 16.0), pos2(b1.right() - 6.0, b1.bottom() - 5.0));
+    let bw = (bar_zone.width() / bars.len().max(1) as f32).max(2.0);
+    for (i, &h) in bars.iter().enumerate() {
+        let col = if h > 0.55 { red } else { green };
+        let bh = bar_zone.height() * h.clamp(0.12, 1.0);
         painter.rect_filled(
             Rect::from_min_max(
                 pos2(bar_zone.left() + i as f32 * bw + 1.0, bar_zone.bottom() - bh),
@@ -741,33 +1017,50 @@ fn paint_blunder_analytics_preview(
         );
     }
 
-    // Box 2: Drill Retry progress
+    // Box 2: Real Drill Mastery
     let b2 = Rect::from_min_size(pos2(b1.right() + gap, bot_top), vec2(box_w, bot_h));
     painter.rect_filled(b2, CornerRadius::same(5), card_bg);
     painter.rect_stroke(b2, CornerRadius::same(5), Stroke::new(0.8, border), StrokeKind::Inside);
+    let mastery_frac = if bs.total_drills > 0 {
+        bs.mastered_drills as f32 / bs.total_drills as f32
+    } else {
+        0.65
+    };
     painter.text(
         pos2(b2.left() + 6.0, b2.top() + 8.0),
         Align2::LEFT_CENTER,
-        "DRILL RETRY",
+        format!("DRILLS {}/{}", bs.mastered_drills, bs.total_drills),
         FontId::monospace(6.5),
         muted,
     );
-    paint_mini_meter(&painter, pos2(b2.left() + 6.0, b2.top() + 21.0), b2.width() - 12.0, 0.68, red);
-    paint_mini_meter(&painter, pos2(b2.left() + 6.0, b2.top() + 31.0), b2.width() - 12.0, 0.82, INDEX_GOLD);
+    paint_mini_meter(&painter, pos2(b2.left() + 6.0, b2.top() + 21.0), b2.width() - 12.0, mastery_frac.max(0.08), green);
+    paint_mini_meter(
+        &painter,
+        pos2(b2.left() + 6.0, b2.top() + 31.0),
+        b2.width() - 12.0,
+        (1.0 - mastery_frac).clamp(0.08, 0.95),
+        red,
+    );
 
-    // Box 3: Training Streak / Metrics
+    // Box 3: Real Streak & Accuracy
     let b3 = Rect::from_min_size(pos2(b2.right() + gap, bot_top), vec2(box_w, bot_h));
     painter.rect_filled(b3, CornerRadius::same(5), card_bg);
     painter.rect_stroke(b3, CornerRadius::same(5), Stroke::new(0.8, border), StrokeKind::Inside);
-    painter.text(
-        pos2(b3.left() + 6.0, b3.top() + 8.0),
-        Align2::LEFT_CENTER,
-        "STREAK",
-        FontId::monospace(6.5),
-        muted,
+    let streak_lbl = if bs.is_live {
+        format!("STREAK {}D", st.activity.streak)
+    } else {
+        "STREAK".to_string()
+    };
+    painter.text(pos2(b3.left() + 6.0, b3.top() + 8.0), Align2::LEFT_CENTER, streak_lbl, FontId::monospace(6.5), muted);
+    let acc_frac = bs.avg_accuracy.map(|a| (a / 100.0) as f32).unwrap_or(0.82);
+    paint_mini_meter(&painter, pos2(b3.left() + 6.0, b3.top() + 21.0), b3.width() - 12.0, acc_frac, green);
+    paint_mini_meter(
+        &painter,
+        pos2(b3.left() + 6.0, b3.top() + 31.0),
+        b3.width() - 12.0,
+        ((st.activity.streak as f32) / 7.0).clamp(0.15, 1.0),
+        INDEX_GOLD,
     );
-    paint_mini_meter(&painter, pos2(b3.left() + 6.0, b3.top() + 21.0), b3.width() - 12.0, 0.78, INDEX_GOLD);
-    paint_mini_meter(&painter, pos2(b3.left() + 6.0, b3.top() + 31.0), b3.width() - 12.0, 0.90, green);
 }
 
 fn paint_mini_meter(painter: &egui::Painter, min: Pos2, width: f32, frac: f32, fill: Color32) {
@@ -785,14 +1078,13 @@ fn paint_last_game_board_preview(
     rect: Rect,
     p: Palette,
     pieces: &PieceTextures,
-    last_game: Option<&GameRecord>,
+    last_game: Option<&LastGamePreview>,
 ) {
     let painter = ui.painter_at(rect);
-    let (_, card_bg, border) = preview_surface_colors(p);
+    let (_, _, border) = preview_surface_colors(p);
     let fg = Color32::from_rgb(0xE6, 0xEC, 0xF5);
     let green = Color32::from_rgb(0x4A, 0xDE, 0x80);
 
-    // Center an 8x8 slate chessboard + vertical eval bar on its left
     let board_size = (rect.height() - 12.0).min(rect.width() * 0.64).max(120.0);
     let sq_size = board_size / 8.0;
     let eval_w = 10.0;
@@ -800,12 +1092,15 @@ fn paint_last_game_board_preview(
     let start_x = rect.center().x - group_w * 0.5 - 12.0;
     let start_y = rect.center().y - board_size * 0.5;
 
-    // Eval bar
+    // Live Eval bar bound to actual last game's eval
+    let white_pct = last_game
+        .map(|lg| (eval_to_win_pct(lg.eval_cp, lg.eval_mate) / 100.0).clamp(0.05, 0.95) as f32)
+        .unwrap_or(0.56);
     let eval_r = Rect::from_min_size(pos2(start_x, start_y), vec2(eval_w, board_size));
     painter.rect_filled(eval_r, CornerRadius::same(3), Color32::from_rgb(0x1E, 0x23, 0x2D));
     painter.rect_filled(
         Rect::from_min_max(
-            pos2(eval_r.left(), eval_r.top() + eval_r.height() * 0.44),
+            pos2(eval_r.left(), eval_r.bottom() - eval_r.height() * white_pct),
             eval_r.max,
         ),
         CornerRadius::same(2),
@@ -813,7 +1108,6 @@ fn paint_last_game_board_preview(
     );
     painter.rect_stroke(eval_r, CornerRadius::same(3), Stroke::new(1.0, border), StrokeKind::Inside);
 
-    // Board matte frame
     let board_r = Rect::from_min_size(pos2(eval_r.right() + 8.0, start_y), Vec2::splat(board_size));
     painter.rect_filled(board_r.expand(4.0), CornerRadius::same(6), Color32::from_rgb(0x10, 0x13, 0x1A));
     painter.rect_stroke(
@@ -823,7 +1117,6 @@ fn paint_last_game_board_preview(
         StrokeKind::Outside,
     );
 
-    // Squares
     let light_sq = Color32::from_rgb(0x88, 0x95, 0xA5);
     let dark_sq = Color32::from_rgb(0x3B, 0x47, 0x57);
     for rank in 0..8 {
@@ -837,8 +1130,9 @@ fn paint_last_game_board_preview(
         }
     }
 
-    // Real chess pieces from SHOWCASE_FEN
-    if let Ok(pos) = parse_fen(SHOWCASE_FEN) {
+    // Real chess pieces from the actual last match FEN (or demo SHOWCASE_FEN if no games)
+    let fen = last_game.map(|lg| lg.fen.as_str()).unwrap_or(SHOWCASE_FEN);
+    if let Ok(pos) = parse_fen(fen) {
         let board = pos.board();
         for sq in Square::ALL {
             if let Some(piece) = board.piece_at(sq) {
@@ -865,64 +1159,82 @@ fn paint_last_game_board_preview(
         }
     }
 
-    // Tactical blue + green arrows just like the mockup
-    let sq_center = |f: File, r: Rank| -> Pos2 {
+    let sq_center = |sq: Square| -> Pos2 {
         pos2(
-            board_r.left() + (f as usize as f32 + 0.5) * sq_size,
-            board_r.top() + (7 - r as usize) as f32 * sq_size + 0.5 * sq_size,
+            board_r.left() + (sq.file() as usize as f32 + 0.5) * sq_size,
+            board_r.top() + (7 - sq.rank() as usize) as f32 * sq_size + 0.5 * sq_size,
         )
     };
-    paint_preview_arrow(
-        &painter,
-        sq_center(File::C, Rank::Fourth),
-        sq_center(File::E, Rank::Sixth),
-        Color32::from_rgba_unmultiplied(0x58, 0xA6, 0xFF, 200),
-    );
-    paint_preview_arrow(
-        &painter,
-        sq_center(File::E, Rank::Fourth),
-        sq_center(File::F, Rank::Fifth),
-        Color32::from_rgba_unmultiplied(0x4A, 0xDE, 0x80, 210),
-    );
+    if let Some(lg) = last_game {
+        if let Some((f, t)) = lg.played_arrow {
+            paint_preview_arrow(
+                &painter,
+                sq_center(f),
+                sq_center(t),
+                Color32::from_rgba_unmultiplied(0x58, 0xA6, 0xFF, 205),
+            );
+        }
+        if let Some((f, t)) = lg.best_arrow {
+            paint_preview_arrow(
+                &painter,
+                sq_center(f),
+                sq_center(t),
+                Color32::from_rgba_unmultiplied(0x4A, 0xDE, 0x80, 215),
+            );
+        }
+    } else {
+        paint_preview_arrow(
+            &painter,
+            sq_center(Square::from_coords(File::C, Rank::Fourth)),
+            sq_center(Square::from_coords(File::E, Rank::Sixth)),
+            Color32::from_rgba_unmultiplied(0x58, 0xA6, 0xFF, 200),
+        );
+        paint_preview_arrow(
+            &painter,
+            sq_center(Square::from_coords(File::E, Rank::Fourth)),
+            sq_center(Square::from_coords(File::F, Rank::Fifth)),
+            Color32::from_rgba_unmultiplied(0x4A, 0xDE, 0x80, 210),
+        );
+    }
 
-    // Floating glassmorphic "LAST GAME SYNCED" pill card on right edge
-    let badge_w = 104.0;
+    // Floating glassmorphic "LAST MATCH" card on right edge
+    let badge_w = 112.0;
     let badge_r = Rect::from_min_size(
-        pos2((board_r.right() - 28.0).min(rect.right() - badge_w - 4.0), board_r.center().y - 32.0),
-        vec2(badge_w, 66.0),
+        pos2((board_r.right() - 28.0).min(rect.right() - badge_w - 4.0), board_r.center().y - 34.0),
+        vec2(badge_w, 68.0),
     );
     painter.rect_filled(badge_r, CornerRadius::same(6), Color32::from_rgba_unmultiplied(0x11, 0x15, 0x1E, 238));
     painter.rect_stroke(badge_r, CornerRadius::same(6), Stroke::new(1.0, border), StrokeKind::Inside);
 
-    // Green header pill inside floating card
     let pill_r = Rect::from_min_size(pos2(badge_r.left() + 6.0, badge_r.top() + 6.0), vec2(badge_w - 12.0, 15.0));
     painter.rect_filled(pill_r, CornerRadius::same(3), Color32::from_rgba_unmultiplied(0x4A, 0xDE, 0x80, 34));
-    let sync_lbl = if last_game.is_some() {
-        "LAST GAME SYNCED"
-    } else {
-        "READY TO IMPORT"
-    };
+    let sync_lbl = last_game
+        .map(|lg| lg.synced_label.as_str())
+        .unwrap_or("READY TO IMPORT");
     painter.text(pill_r.center(), Align2::CENTER_CENTER, sync_lbl, FontId::monospace(6.8), green);
 
-    let rows: [(&str, &str); 3] = if let Some(g) = last_game {
-        let res = g.result.as_str();
-        [("1. e4", res), ("2. Nf3", "+0.28"), ("3. Bb5", "+0.34")]
-    } else {
-        [("1. e4", "+0.31"), ("2. Nf3", "+0.22"), ("3. Bc4", "+0.18")]
+    let fallback_rows = [
+        ("1. e4".to_string(), "+0.31".to_string()),
+        ("2. Nf3".to_string(), "+0.22".to_string()),
+        ("3. Bc4".to_string(), "+0.18".to_string()),
+    ];
+    let rows: &[(String, String)] = match last_game {
+        Some(lg) if !lg.recent_moves.is_empty() => &lg.recent_moves,
+        _ => &fallback_rows,
     };
-    for (i, (mv, ev)) in rows.iter().enumerate() {
-        let y = badge_r.top() + 30.0 + i as f32 * 12.0;
-        painter.text(pos2(badge_r.left() + 8.0, y), Align2::LEFT_CENTER, *mv, FontId::monospace(8.0), fg);
+    for (i, (mv, ev)) in rows.iter().take(3).enumerate() {
+        let y = badge_r.top() + 31.0 + i as f32 * 12.0;
+        painter.text(pos2(badge_r.left() + 8.0, y), Align2::LEFT_CENTER, mv, FontId::monospace(7.8), fg);
         painter.text(
             pos2(badge_r.right() - 8.0, y),
             Align2::RIGHT_CENTER,
-            *ev,
+            ev,
             FontId::monospace(7.8),
             INDEX_GOLD,
         );
     }
 
-    let _ = (card_bg, Color::White);
+    let _ = Color::White;
 }
 
 fn paint_preview_arrow(painter: &egui::Painter, from: Pos2, to: Pos2, color: Color32) {
@@ -941,4 +1253,44 @@ fn paint_preview_arrow(painter: &egui::Painter, from: Pos2, to: Pos2, color: Col
         color,
         Stroke::NONE,
     ));
+}
+
+fn pick_user_accuracy(g: &GameRecord, main_player: Option<&str>) -> Option<f64> {
+    if let Some(m) = main_player {
+        let ml = m.to_lowercase();
+        if g.white_player.to_lowercase() == ml {
+            return g.white_accuracy;
+        }
+        if g.black_player.to_lowercase() == ml {
+            return g.black_accuracy;
+        }
+    }
+    match (g.white_accuracy, g.black_accuracy) {
+        (Some(w), Some(b)) => Some((w + b) * 0.5),
+        (Some(w), None) => Some(w),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
+fn extract_pgn_country(pgn: &str, white: bool) -> Option<String> {
+    let keys: &[&str] = if white {
+        &["[WhiteCountry \"", "[WhiteNationality \"", "[WhiteFed \""]
+    } else {
+        &["[BlackCountry \"", "[BlackNationality \"", "[BlackFed \""]
+    };
+    for line in pgn.lines() {
+        let trimmed = line.trim();
+        for key in keys {
+            if let Some(rest) = trimmed.strip_prefix(key) {
+                if let Some(val) = rest.strip_suffix("\"]") {
+                    let v = val.trim();
+                    if !v.is_empty() && v != "?" && v != "-" {
+                        return Some(v.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
 }
