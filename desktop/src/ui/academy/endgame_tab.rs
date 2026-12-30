@@ -15,7 +15,7 @@ use crate::db::store::Store;
 use crate::models::SparringMoveResult;
 use crate::ui::academy::{arrow_color_for, feedback_banner, AcademyHotkey, AcademyUiActions};
 use crate::ui::board::{
-    green_arrow_color, render_board_stage, BoardArrow, BoardInteraction, BoardProps, PlayerStrip,
+    render_board_stage, BoardArrow, BoardInteraction, BoardProps, PlayerStrip,
 };
 use crate::ui::pieces::PieceTextures;
 use crate::ui::theme::{
@@ -162,17 +162,16 @@ impl EndgameTabState {
         }
         let Some(ref mut sess) = self.session else { return };
         match res {
-            Ok((uci, san)) => {
-                if let Some((f, t)) = split_uci(&uci) {
-                    sess.arrows.clear();
-                    sess.arrows.push(crate::academy::session::SessionArrow {
-                        from: f,
-                        to: t,
-                        style: "green".to_string(),
+            Ok((uci, _san)) => {
+                if let Some((f, _t)) = split_uci(&uci) {
+                    sess.highlights.retain(|h| h.style != "hint");
+                    sess.highlights.push(crate::academy::session::SessionHighlight {
+                        square: f,
+                        style: "hint".to_string(),
                     });
                     sess.feedback = Some(SessionFeedback {
-                        tone: FeedbackTone::Good,
-                        text: format!("Engine hint: {}", san),
+                        tone: FeedbackTone::Neutral,
+                        text: "Hint: look at the highlighted piece.".to_string(),
                     });
                 }
             }
@@ -362,7 +361,7 @@ pub fn render_endgame_tab(
 
                     ui.checkbox(&mut st.full_strength, "Full-strength engine defense");
                     if !st.full_strength {
-                        st.engine_elo = st.engine_elo.clamp(1320, 3190);
+                        st.engine_elo = st.engine_elo.clamp(200, 3190);
                         ui.horizontal(|ui| {
                             ui.label(
                                 egui::RichText::new("Elo Strength")
@@ -370,7 +369,7 @@ pub fn render_endgame_tab(
                                     .strong()
                                     .size(12.0),
                             );
-                            let badge = if st.engine_elo <= 1320 {
+                            let badge = if st.engine_elo <= 200 {
                                 format!("Chud ({})", st.engine_elo)
                             } else if st.engine_elo >= 3190 {
                                 format!("Chad ({})", st.engine_elo)
@@ -385,10 +384,10 @@ pub fn render_endgame_tab(
                             );
                         });
                         ui.horizontal(|ui| {
-                            if ui.small_button("Chud (1320)").clicked() {
-                                st.engine_elo = 1320;
+                            if ui.small_button("Chud (200)").clicked() {
+                                st.engine_elo = 200;
                             }
-                            ui.add(egui::Slider::new(&mut st.engine_elo, 1320..=3190));
+                            ui.add(egui::Slider::new(&mut st.engine_elo, 200..=3190));
                             if ui.small_button("Chad (3190)").clicked() {
                                 st.engine_elo = 3190;
                             }
@@ -417,12 +416,15 @@ pub fn render_endgame_tab(
                                         sess.current_fen.clone(),
                                     ));
                                 } else if let Some(ref h) = drill.hint_uci {
-                                    if let Some((f, t)) = split_uci(h) {
-                                        sess.arrows.clear();
-                                        sess.arrows.push(crate::academy::session::SessionArrow {
-                                            from: f,
-                                            to: t,
-                                            style: "green".to_string(),
+                                    if let Some((f, _t)) = split_uci(h) {
+                                        sess.highlights.retain(|hl| hl.style != "hint");
+                                        sess.highlights.push(crate::academy::session::SessionHighlight {
+                                            square: f,
+                                            style: "hint".to_string(),
+                                        });
+                                        sess.feedback = Some(SessionFeedback {
+                                            tone: FeedbackTone::Neutral,
+                                            text: "Hint: look at the highlighted piece.".to_string(),
                                         });
                                     }
                                 }
@@ -485,7 +487,7 @@ pub fn render_endgame_tab(
             let Some(ref mut sess) = st.session else {
                 return;
             };
-            let mut arrows: Vec<BoardArrow> = sess
+            let arrows: Vec<BoardArrow> = sess
                 .arrows
                 .iter()
                 .map(|a| BoardArrow {
@@ -494,20 +496,18 @@ pub fn render_endgame_tab(
                     color: arrow_color_for(&a.style),
                 })
                 .collect();
-            if arrows.is_empty() && !engine_available {
-                if let Some(ref h) = drill.hint_uci {
-                    if let Some(a) = BoardArrow::from_uci(h, green_arrow_color()) {
-                        arrows.push(a);
-                    }
-                }
-            }
+            let highlights: Vec<(shakmaty::Square, egui::Color32)> = sess
+                .highlights
+                .iter()
+                .map(|h| (h.square, crate::ui::board::square_highlight_color(&h.style)))
+                .collect();
             let props = BoardProps {
                 id_salt: "academy_endgame_board",
                 fen: &sess.current_fen,
                 orientation: sess.orientation,
                 theme: board_theme,
                 last_move: sess.last_move(),
-                highlights: &[],
+                highlights: &highlights,
                 arrows: &arrows,
                 eval_cp: st.eval_cp,
                 eval_mate: st.eval_mate,

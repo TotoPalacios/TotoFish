@@ -616,7 +616,7 @@ pub fn render_openings_tab(
                                     let _ = sess.reveal_hint();
                                 }
                                 if ui.button("Reveal Move").clicked() {
-                                    let _ = sess.reveal_hint();
+                                    let _ = sess.reveal_solution();
                                     st.awaiting_rating = true;
                                 }
                             });
@@ -629,7 +629,7 @@ pub fn render_openings_tab(
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(BG_BASE).inner_margin(egui::Margin::same(14)))
         .show(ui, |ui| {
-            let study_hl = if st.sub_mode == OpeningSubMode::Study && st.study_step_idx > 0 {
+            let mut study_hl = if st.sub_mode == OpeningSubMode::Study && st.study_step_idx > 0 {
                 st.line_nodes()
                     .get(st.study_step_idx - 1)
                     .map(|n| highlights_from_specs(&n.plan_highlights))
@@ -640,6 +640,9 @@ pub fn render_openings_tab(
             let Some(ref mut sess) = st.session else {
                 return;
             };
+            for h in &sess.highlights {
+                study_hl.push((h.square, crate::ui::board::square_highlight_color(&h.style)));
+            }
             let arrows: Vec<BoardArrow> = sess
                 .arrows
                 .iter()

@@ -1,3 +1,11 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="desktop/assets/icons/logo_dark_mode.png">
+    <source media="(prefers-color-scheme: light)" srcset="desktop/assets/icons/logo_light_mode.png">
+    <img src="desktop/assets/icons/logo_dark_mode.png" alt="TotoFish logo" width="120">
+  </picture>
+</p>
+
 # TotoFish
 
 Local-first native Stockfish game review, full-history diagnostics, and blunder training.

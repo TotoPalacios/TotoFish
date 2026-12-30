@@ -1735,6 +1735,30 @@ impl Store {
         Ok(())
     }
 
+    pub fn get_opening_favorites(&self) -> Result<Vec<String>> {
+        let map = self.get_settings()?;
+        let Some(val) = map.get("opening_library_favorites") else {
+            return Ok(Vec::new());
+        };
+        Ok(val
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    pub fn set_opening_favorites(&self, keys: &[String]) -> Result<()> {
+        let mut updates = HashMap::new();
+        updates.insert(
+            "opening_library_favorites".to_string(),
+            serde_json::json!(keys),
+        );
+        self.update_settings(&updates)
+    }
+
     pub fn list_lesson_progress(&self) -> Result<HashMap<String, LessonProgress>> {
         let conn = self.lock();
         let mut stmt = conn.prepare(

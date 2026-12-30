@@ -325,6 +325,7 @@ impl AcademyBoardSession {
         self.awaiting_engine = false;
         self.endgame_outcome = None;
         self.arrows.clear();
+        self.highlights.retain(|h| h.style != "hint");
         self.started_at = Instant::now();
     }
 
@@ -350,6 +351,7 @@ impl AcademyBoardSession {
             .map(|p| p.fen_after.clone())
             .unwrap_or_else(|| self.root_fen.clone());
         self.endgame_outcome = None;
+        self.highlights.retain(|h| h.style != "hint");
         self.feedback = Some(SessionFeedback {
             tone: FeedbackTone::Neutral,
             text: "Rewound last turn.".to_string(),
@@ -366,6 +368,25 @@ impl AcademyBoardSession {
         }?;
         let pair = split_uci(target)?;
         self.hint_level = self.hint_level.saturating_add(1);
+        self.highlights.retain(|h| h.style != "hint");
+        self.highlights.push(SessionHighlight {
+            square: pair.0,
+            style: "hint".to_string(),
+        });
+        Some(pair)
+    }
+
+    pub fn reveal_solution(&mut self) -> Option<(Square, Square)> {
+        let target = if self.pv_step == 0 {
+            self.expected_pv
+                .first()
+                .or_else(|| self.accepted_first_moves.first())
+        } else {
+            self.expected_pv.get(self.pv_step)
+        }?;
+        let pair = split_uci(target)?;
+        self.hint_level = self.hint_level.saturating_add(1);
+        self.highlights.retain(|h| h.style != "hint");
         self.arrows.clear();
         self.arrows.push(SessionArrow {
             from: pair.0,
@@ -416,6 +437,7 @@ impl AcademyBoardSession {
                 });
                 self.cursor = self.history.len();
                 self.current_fen = fen_after.clone();
+                self.highlights.retain(|h| h.style != "hint");
                 let outcome = self.endgame_goal.as_ref().and_then(|g| {
                     evaluate_endgame_state(&pos, g, self.orientation, self.history.len())
                 });
@@ -468,6 +490,7 @@ impl AcademyBoardSession {
                 });
                 self.pv_step += 1;
                 self.arrows.clear();
+                self.highlights.retain(|h| h.style != "hint");
 
                 // auto-play opponent reply when this puzzle/exercise continues
                 let mut auto_reply_san = None;

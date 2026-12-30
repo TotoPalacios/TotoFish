@@ -240,3 +240,80 @@ pub fn opening_families() -> &'static [(String, usize)] {
 pub fn entry_moves_history(pgn: &str) -> Vec<(String, String, String)> {
     parse_entry_moves(pgn)
 }
+
+const POPULAR_OPENING_PGNS: &[&str] = &[
+    "1. e4 e5 2. Nf3 Nc6 3. Bc4",
+    "1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5",
+    "1. e4 e5 2. Nf3 Nc6 3. Bc4 Nf6",
+    "1. e4 e5 2. Nf3 Nc6 3. Bc4 Nf6 4. Ng5 d5 5. exd5 Nxd5 6. Nxf7",
+    "1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 4. b4",
+    "1. e4 e5 2. Nf3 Nc6 3. Bb5",
+    "1. e4 e5 2. Nf3 Nc6 3. Bb5 a6",
+    "1. e4 e5 2. Nf3 Nc6 3. Bb5 Nf6",
+    "1. e4 c5",
+    "1. e4 c5 2. Nf3 d6 3. d4 cxd4 4. Nxd4 Nf6 5. Nc3 a6",
+    "1. e4 c5 2. Nf3 d6 3. d4 cxd4 4. Nxd4 Nf6 5. Nc3 g6",
+    "1. e4 c5 2. Nf3 Nc6 3. d4 cxd4 4. Nxd4 g6",
+    "1. e4 c5 2. c3",
+    "1. e4 c5 2. Nc3",
+    "1. e4 c5 2. d4",
+    "1. e4 c5 2. Nf3 Nc6 3. Bb5",
+    "1. e4 e6",
+    "1. e4 e6 2. d4 d5 3. e5",
+    "1. e4 e6 2. d4 d5 3. Nc3 Bb4",
+    "1. e4 e6 2. d4 d5 3. exd5",
+    "1. e4 c6",
+    "1. e4 c6 2. d4 d5 3. e5",
+    "1. e4 c6 2. d4 d5 3. Nd2 dxe4 4. Nxe4 Bf5",
+    "1. e4 c6 2. d4 d5 3. exd5",
+    "1. d4 d5 2. c4",
+    "1. d4 d5 2. c4 e6",
+    "1. d4 d5 2. c4 dxc4",
+    "1. d4 d5 2. c4 c6",
+    "1. d4 d5 2. c4 c6 3. Nf3 Nf6 4. Nc3 e6",
+    "1. d4 d5 2. Bf4",
+    "1. d4 d5 2. Nf3 Nf6 3. Bf4",
+    "1. d4 d5 2. Nc3 Nf6 3. Bf4",
+    "1. d4 Nf6 2. c4 g6 3. Nc3",
+    "1. d4 Nf6 2. c4 e6 3. Nc3 Bb4",
+    "1. d4 Nf6 2. c4 g6 3. Nc3 d5",
+    "1. d4 Nf6 2. c4 e6 3. g3",
+    "1. d4 Nf6 2. c4 e6 3. Nf3 b6",
+    "1. d4 Nf6 2. c4 e6 3. Nf3 Bb4+",
+    "1. c4",
+    "1. Nf3 d5 2. c4",
+    "1. e4 d5",
+    "1. e4 e5 2. Nf3 Nc6 3. d4",
+    "1. e4 e5 2. Nc3",
+    "1. e4 e5 2. Nc3 Nf6 3. f4",
+    "1. e4 e5 2. Nf3 Nf6",
+    "1. e4 e5 2. Nf3 Nf6 3. Nxe5 Nc6",
+    "1. e4 e5 2. f4",
+    "1. e4 e5 2. Nf3 Nc6 3. Nc3 Nf6",
+    "1. e4 e5 2. Nf3 d6",
+    "1. e4 d6",
+    "1. e4 g6",
+    "1. e4 Nf6",
+    "1. d4 f5",
+    "1. d4 Nf6 2. c4 c5",
+    "1. d4 Nf6 2. c4 c5 3. d5 b5",
+    "1. d4 Nf6 2. Bg5",
+    "1. d4 d5 2. Nf3 Nf6 3. e3",
+    "1. d4 Nf6 2. c4 e5",
+];
+
+pub fn popular_opening_indices() -> &'static [usize] {
+    static POPULAR: OnceLock<Vec<usize>> = OnceLock::new();
+    POPULAR.get_or_init(|| {
+        let catalog = opening_catalog();
+        let by_pgn: HashMap<&str, usize> = catalog
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.pgn.as_str(), i))
+            .collect();
+        POPULAR_OPENING_PGNS
+            .iter()
+            .filter_map(|pgn| by_pgn.get(pgn).copied())
+            .collect()
+    })
+}

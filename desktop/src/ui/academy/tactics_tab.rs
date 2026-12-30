@@ -171,17 +171,16 @@ impl TacticsTabState {
         }
         let Some(ref mut sess) = self.session else { return };
         match res {
-            Ok((uci, san)) => {
-                if let Some((f, t)) = split_uci(&uci) {
-                    sess.arrows.clear();
-                    sess.arrows.push(crate::academy::session::SessionArrow {
-                        from: f,
-                        to: t,
-                        style: "green".to_string(),
+            Ok((uci, _san)) => {
+                if let Some((f, _t)) = split_uci(&uci) {
+                    sess.highlights.retain(|h| h.style != "hint");
+                    sess.highlights.push(crate::academy::session::SessionHighlight {
+                        square: f,
+                        style: "hint".to_string(),
                     });
                     sess.feedback = Some(SessionFeedback {
-                        tone: FeedbackTone::Good,
-                        text: format!("Engine hint: {}", san),
+                        tone: FeedbackTone::Neutral,
+                        text: "Hint: look at the highlighted piece.".to_string(),
                     });
                 }
             }
@@ -460,7 +459,7 @@ pub fn render_tactics_tab(
                         }
                     }
                     if ui.button("Show Solution").clicked() {
-                        let _ = sess.reveal_hint();
+                        let _ = sess.reveal_solution();
                         st.show_solution_text = true;
                         sess.solved = true;
                         if !st.rated_this_puzzle && st.sub_mode == TacticsSubMode::Standard {
@@ -508,13 +507,18 @@ pub fn render_tactics_tab(
                         color: arrow_color_for(&a.style),
                     })
                     .collect();
+                let highlights: Vec<(shakmaty::Square, egui::Color32)> = sess
+                    .highlights
+                    .iter()
+                    .map(|h| (h.square, crate::ui::board::square_highlight_color(&h.style)))
+                    .collect();
                 let props = BoardProps {
                     id_salt: "academy_tactics_board",
                     fen: &sess.current_fen,
                     orientation: sess.orientation,
                     theme: board_theme,
                     last_move: sess.last_move(),
-                    highlights: &[],
+                    highlights: &highlights,
                     arrows: &arrows,
                     eval_cp: None,
                     eval_mate: None,

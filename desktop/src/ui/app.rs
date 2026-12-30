@@ -133,6 +133,20 @@ struct VariationState {
     moves: Vec<(String, String, (Square, Square))>,
 }
 
+const LOGO_TOPBAR_DARK_PNG: &[u8] = include_bytes!("../../assets/icons/logo_topbar_dark.png");
+const LOGO_TOPBAR_LIGHT_PNG: &[u8] = include_bytes!("../../assets/icons/logo_topbar_light.png");
+
+fn load_png_texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> egui::TextureHandle {
+    let img = match eframe::icon_data::from_png_bytes(bytes) {
+        Ok(icon) => egui::ColorImage::from_rgba_unmultiplied(
+            [icon.width as usize, icon.height as usize],
+            &icon.rgba,
+        ),
+        Err(_) => egui::ColorImage::filled([1, 1], egui::Color32::TRANSPARENT),
+    };
+    ctx.load_texture(name, img, egui::TextureOptions::LINEAR)
+}
+
 pub struct TotoFishApp {
     paths: AppPaths,
     store: Arc<Store>,
@@ -141,6 +155,8 @@ pub struct TotoFishApp {
     settings: EngineSettings,
     engine_status: EngineStatus,
     pieces: PieceTextures,
+    logo_dark: egui::TextureHandle,
+    logo_light: egui::TextureHandle,
 
     tx: Sender<AppEvent>,
     rx: Receiver<AppEvent>,
@@ -208,6 +224,8 @@ impl TotoFishApp {
         let audio = AudioPlayer::new(settings.sound_muted);
         let engine = StockfishService::new(settings.clone(), paths.bin_dir.clone());
         let pieces = PieceTextures::load(&cc.egui_ctx);
+        let logo_dark = load_png_texture(&cc.egui_ctx, "totofish_logo_dark", LOGO_TOPBAR_DARK_PNG);
+        let logo_light = load_png_texture(&cc.egui_ctx, "totofish_logo_light", LOGO_TOPBAR_LIGHT_PNG);
 
         let persisted: PersistedUiState = cc
             .storage
@@ -232,6 +250,8 @@ impl TotoFishApp {
             settings,
             engine_status: EngineStatus::default(),
             pieces,
+            logo_dark,
+            logo_light,
             tx,
             rx,
             active_view: persisted.active_view,
@@ -1226,6 +1246,13 @@ impl TotoFishApp {
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
+                    let logo = if ctx.theme() == egui::Theme::Light {
+                        &self.logo_light
+                    } else {
+                        &self.logo_dark
+                    };
+                    ui.add(egui::Image::new((logo.id(), egui::vec2(26.0, 26.0))));
+                    ui.add_space(6.0);
                     ui.label(egui::RichText::new("TOTO").color(ACCENT_RED).strong().size(15.0));
                     ui.spacing_mut().item_spacing.x = 0.0;
                     ui.label(egui::RichText::new("FISH").color(TEXT_PRIMARY).strong().size(15.0));

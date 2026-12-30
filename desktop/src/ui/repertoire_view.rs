@@ -4,7 +4,9 @@ use std::time::{Duration, Instant};
 use egui::{Context, CornerRadius, RichText, Stroke, Ui};
 use shakmaty::{CastlingMode, Color, Square};
 
-use crate::analysis::openings::{entry_moves_history, opening_catalog, opening_families};
+use crate::analysis::openings::{
+    entry_moves_history, opening_catalog, opening_families, popular_opening_indices,
+};
 use crate::analysis::repertoire::{
     add_repertoire_move, compute_repertoire_srs, export_repertoire_pgn, import_opening_entries,
     import_repertoire_pgn,
@@ -32,6 +34,13 @@ pub enum RepMode {
     Library,
     Build,
     Train,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibrarySection {
+    All,
+    Favorites,
+    Popular,
 }
 
 #[derive(Debug, Clone)]
@@ -78,6 +87,8 @@ pub struct RepertoireViewState {
     pub lib_query: String,
     pub lib_volume: Option<char>,
     pub lib_family: String,
+    pub lib_section: LibrarySection,
+    pub lib_favorites: Vec<String>,
     pub lib_selected_idx: Option<usize>,
     pub lib_import_color: Color,
     lib_history: Vec<HistEntry>,
@@ -120,6 +131,8 @@ impl Default for RepertoireViewState {
             lib_query: String::new(),
             lib_volume: None,
             lib_family: String::new(),
+            lib_section: LibrarySection::All,
+            lib_favorites: Vec::new(),
             lib_selected_idx: None,
             lib_import_color: Color::White,
             lib_history: vec![HistEntry {
@@ -135,8 +148,24 @@ impl Default for RepertoireViewState {
 }
 
 impl RepertoireViewState {
+    pub fn is_favorite(&self, pgn: &str) -> bool {
+        self.lib_favorites.iter().any(|k| k == pgn)
+    }
+
+    pub fn toggle_favorite(&mut self, store: &Store, pgn: &str) {
+        if let Some(pos) = self.lib_favorites.iter().position(|k| k == pgn) {
+            self.lib_favorites.remove(pos);
+        } else {
+            self.lib_favorites.push(pgn.to_string());
+        }
+        let _ = store.set_opening_favorites(&self.lib_favorites);
+    }
+
     pub fn refresh(&mut self, store: &Store, pick_id: Option<i64>) {
         self.loaded = true;
+        if let Ok(favs) = store.get_opening_favorites() {
+            self.lib_favorites = favs;
+        }
         match store.list_repertoires() {
             Ok(list) => {
                 self.reps = list;
@@ -318,6 +347,51 @@ impl RepertoireViewState {
         self.lib_history = hist;
         self.board.clear_annotations();
     }
+}
+
+fn favorite_star_button(ui: &mut Ui, is_fav: bool) -> egui::Response {
+    let size = egui::vec2(18.0, 18.0);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let center = rect.center();
+    let r_out = 6.8_f32;
+    let r_in = 3.0_f32;
+
+    let mut outer = [egui::Pos2::ZERO; 5];
+    let mut inner = [egui::Pos2::ZERO; 5];
+    for i in 0..5 {
+        let a_out = -std::f32::consts::FRAC_PI_2 + (i as f32) * std::f32::consts::TAU / 5.0;
+        let a_in = a_out + std::f32::consts::PI / 5.0;
+        outer[i] = center + egui::vec2(a_out.cos() * r_out, a_out.sin() * r_out);
+        inner[i] = center + egui::vec2(a_in.cos() * r_in, a_in.sin() * r_in);
+    }
+
+    let painter = ui.painter();
+    let gold = egui::Color32::from_rgb(0xF5, 0xB8, 0x2E);
+    if is_fav {
+        for i in 0..5 {
+            let prev_in = inner[(i + 4) % 5];
+            let quad = vec![center, prev_in, outer[i], inner[i]];
+            painter.add(egui::Shape::convex_polygon(quad, gold, Stroke::NONE));
+        }
+    } else {
+        let mut pts = Vec::with_capacity(10);
+        for i in 0..5 {
+            pts.push(outer[i]);
+            pts.push(inner[i]);
+        }
+        let stroke_col = if resp.hovered() {
+            TEXT_PRIMARY
+        } else {
+            TEXT_MUTED
+        };
+        painter.add(egui::Shape::closed_line(pts, Stroke::new(1.3, stroke_col)));
+    }
+
+    resp.on_hover_text(if is_fav {
+        "Remove from Favorites"
+    } else {
+        "Add to Favorites"
+    })
 }
 
 pub fn render_repertoire_view(
@@ -600,26 +674,41 @@ pub fn render_repertoire_view(
             match st.mode {
                 RepMode::Library => {
                     let q_lower = st.lib_query.trim().to_ascii_lowercase();
-                    let filtered_indices: Vec<usize> = catalog
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, e)| {
-                            if let Some(vol) = st.lib_volume {
-                                if e.volume != vol {
-                                    return false;
-                                }
-                            }
-                            if !st.lib_family.is_empty() && e.family != st.lib_family {
+                    let has_filter = !q_lower.is_empty()
+                        || st.lib_volume.is_some()
+                        || !st.lib_family.is_empty();
+                    let matches_filter = |e: &crate::analysis::openings::OpeningEntry| -> bool {
+                        if let Some(vol) = st.lib_volume {
+                            if e.volume != vol {
                                 return false;
                             }
-                            if !q_lower.is_empty() {
-                                return e.name.to_ascii_lowercase().contains(&q_lower)
-                                    || e.eco.to_ascii_lowercase().contains(&q_lower)
-                                    || e.pgn.to_ascii_lowercase().contains(&q_lower);
-                            }
-                            true
-                        })
+                        }
+                        if !st.lib_family.is_empty() && e.family != st.lib_family {
+                            return false;
+                        }
+                        if !q_lower.is_empty() {
+                            return e.name.to_ascii_lowercase().contains(&q_lower)
+                                || e.eco.to_ascii_lowercase().contains(&q_lower)
+                                || e.pgn.to_ascii_lowercase().contains(&q_lower);
+                        }
+                        true
+                    };
+
+                    let all_indices: Vec<usize> = catalog
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, e)| matches_filter(e))
                         .map(|(i, _)| i)
+                        .collect();
+                    let pop_indices: Vec<usize> = popular_opening_indices()
+                        .iter()
+                        .copied()
+                        .filter(|&i| catalog.get(i).map(matches_filter).unwrap_or(false))
+                        .collect();
+                    let fav_indices: Vec<usize> = all_indices
+                        .iter()
+                        .copied()
+                        .filter(|&i| catalog.get(i).map(|e| st.is_favorite(&e.pgn)).unwrap_or(false))
                         .collect();
 
                     ui.horizontal(|ui| {
@@ -633,7 +722,7 @@ pub fn render_repertoire_view(
                             ui.label(
                                 RichText::new(format!(
                                     "{} / {} lines",
-                                    filtered_indices.len(),
+                                    all_indices.len(),
                                     catalog.len()
                                 ))
                                 .monospace()
@@ -641,6 +730,79 @@ pub fn render_repertoire_view(
                                 .size(11.0),
                             );
                         });
+                    });
+
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .selectable_label(
+                                st.lib_section == LibrarySection::Favorites,
+                                format!("Favorites ({})", fav_indices.len()),
+                            )
+                            .clicked()
+                        {
+                            st.lib_section = LibrarySection::Favorites;
+                        }
+                        if ui
+                            .selectable_label(
+                                st.lib_section == LibrarySection::Popular,
+                                format!("Most Popular ({})", pop_indices.len()),
+                            )
+                            .clicked()
+                        {
+                            st.lib_section = LibrarySection::Popular;
+                        }
+                        if ui
+                            .selectable_label(
+                                st.lib_section == LibrarySection::All,
+                                format!("All ({})", all_indices.len()),
+                            )
+                            .clicked()
+                        {
+                            st.lib_section = LibrarySection::All;
+                        }
+                        if st.lib_section == LibrarySection::Favorites && !fav_indices.is_empty() {
+                            if ui
+                                .small_button(format!("Import Favorites ({})", fav_indices.len()))
+                                .clicked()
+                            {
+                                let fav_entries: Vec<_> = fav_indices
+                                    .iter()
+                                    .filter_map(|&i| catalog.get(i))
+                                    .collect();
+                                let col_str = if st.lib_import_color == Color::White {
+                                    "white"
+                                } else {
+                                    "black"
+                                };
+                                match store.create_repertoire(
+                                    "Favorite Openings",
+                                    col_str,
+                                    STARTING_FEN,
+                                ) {
+                                    Ok(rep) => {
+                                        match import_opening_entries(store, rep.id, &fav_entries) {
+                                            Ok(added) => {
+                                                st.banner = Some((
+                                                    true,
+                                                    format!(
+                                                        "Imported '{}' ({} lines, {} unique moves).",
+                                                        rep.name,
+                                                        fav_entries.len(),
+                                                        added
+                                                    ),
+                                                ));
+                                                st.mode = RepMode::Build;
+                                                st.refresh(store, Some(rep.id));
+                                            }
+                                            Err(e) => {
+                                                st.banner = Some((false, e.to_string()));
+                                            }
+                                        }
+                                    }
+                                    Err(e) => st.banner = Some((false, e.to_string())),
+                                }
+                            }
+                        }
                     });
 
                     ui.add(
@@ -703,9 +865,12 @@ pub fn render_repertoire_view(
                         }
                     });
 
+                    let mut toggle_fav_pgn: Option<String> = None;
+
                     // selected opening preview + import actions
                     if let Some(sel_idx) = st.lib_selected_idx {
                         if let Some(entry) = catalog.get(sel_idx) {
+                            let is_fav = st.is_favorite(&entry.pgn);
                             ui.add_space(6.0);
                             subtle_card_frame().show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
@@ -721,6 +886,22 @@ pub fn render_repertoire_view(
                                             .color(TEXT_PRIMARY)
                                             .strong()
                                             .size(12.5),
+                                    );
+                                    if favorite_star_button(ui, is_fav).clicked() {
+                                        toggle_fav_pgn = Some(entry.pgn.clone());
+                                    }
+                                    ui.label(
+                                        RichText::new(if is_fav {
+                                            "Favorited"
+                                        } else {
+                                            "Favorite"
+                                        })
+                                        .color(if is_fav {
+                                            egui::Color32::from_rgb(0xF5, 0xB8, 0x2E)
+                                        } else {
+                                            TEXT_MUTED
+                                        })
+                                        .size(10.5),
                                     );
                                 });
                                 ui.label(
@@ -845,69 +1026,189 @@ pub fn render_repertoire_view(
                     ui.add_space(6.0);
                     ui.separator();
 
+                    enum LibRow {
+                        Header(&'static str, usize, egui::Color32),
+                        EmptyHint(&'static str),
+                        Entry(usize),
+                    }
+
+                    let fav_gold = egui::Color32::from_rgb(0xF5, 0xB8, 0x2E);
+                    let mut rows: Vec<LibRow> = Vec::with_capacity(
+                        fav_indices.len() + pop_indices.len() + all_indices.len() + 6,
+                    );
+                    match st.lib_section {
+                        LibrarySection::Favorites => {
+                            rows.push(LibRow::Header("FAVORITES", fav_indices.len(), fav_gold));
+                            if fav_indices.is_empty() {
+                                rows.push(LibRow::EmptyHint(
+                                    "No favorites yet. Click the star on any opening in Most Popular or All.",
+                                ));
+                            } else {
+                                rows.extend(fav_indices.iter().copied().map(LibRow::Entry));
+                            }
+                        }
+                        LibrarySection::Popular => {
+                            rows.push(LibRow::Header("MOST POPULAR", pop_indices.len(), INFO_BLUE));
+                            if pop_indices.is_empty() {
+                                rows.push(LibRow::EmptyHint(
+                                    "No popular openings match the current filter.",
+                                ));
+                            } else {
+                                rows.extend(pop_indices.iter().copied().map(LibRow::Entry));
+                            }
+                        }
+                        LibrarySection::All => {
+                            rows.push(LibRow::Header("FAVORITES", fav_indices.len(), fav_gold));
+                            if fav_indices.is_empty() {
+                                rows.push(LibRow::EmptyHint(if has_filter {
+                                    "No favorites match current filter."
+                                } else {
+                                    "Click the star on any opening to pin it to Favorites."
+                                }));
+                            } else {
+                                rows.extend(fav_indices.iter().copied().map(LibRow::Entry));
+                            }
+                            rows.push(LibRow::Header("MOST POPULAR", pop_indices.len(), INFO_BLUE));
+                            if pop_indices.is_empty() {
+                                rows.push(LibRow::EmptyHint(
+                                    "No popular openings match current filter.",
+                                ));
+                            } else {
+                                rows.extend(pop_indices.iter().copied().map(LibRow::Entry));
+                            }
+                            rows.push(LibRow::Header(
+                                "ALL OPENINGS (A00-E99)",
+                                all_indices.len(),
+                                TEXT_MUTED,
+                            ));
+                            if all_indices.is_empty() {
+                                rows.push(LibRow::EmptyHint(
+                                    "No openings match current filter.",
+                                ));
+                            } else {
+                                rows.extend(all_indices.iter().copied().map(LibRow::Entry));
+                            }
+                        }
+                    }
+
                     let mut clicked_entry: Option<usize> = None;
                     egui::ScrollArea::vertical()
                         .id_salt("opening_lib_rows")
-                        .show_rows(ui, 24.0, filtered_indices.len(), |ui, range| {
+                        .show_rows(ui, 24.0, rows.len(), |ui, range| {
                             for row_i in range {
-                                let cat_idx = filtered_indices[row_i];
-                                let entry = &catalog[cat_idx];
-                                let selected = st.lib_selected_idx == Some(cat_idx);
-                                let bg = if selected {
-                                    BG_ELEVATED
-                                } else {
-                                    egui::Color32::TRANSPARENT
-                                };
-                                let resp = egui::Frame::new()
-                                    .fill(bg)
-                                    .stroke(Stroke::new(
-                                        if selected { 1.0 } else { 0.0 },
-                                        if selected { ACCENT_RED } else { BORDER_SUBTLE },
-                                    ))
-                                    .corner_radius(CornerRadius::same(4))
-                                    .inner_margin(egui::Margin::symmetric(6, 2))
-                                    .show(ui, |ui| {
-                                        ui.set_min_width(ui.available_width());
+                                match rows[row_i] {
+                                    LibRow::Header(title, count, accent) => {
+                                        egui::Frame::new()
+                                            .fill(BG_SURFACE)
+                                            .inner_margin(egui::Margin::symmetric(6, 4))
+                                            .show(ui, |ui| {
+                                                ui.set_min_width(ui.available_width());
+                                                ui.horizontal(|ui| {
+                                                    ui.label(
+                                                        RichText::new(title)
+                                                            .color(accent)
+                                                            .size(10.5)
+                                                            .strong(),
+                                                    );
+                                                    ui.with_layout(
+                                                        egui::Layout::right_to_left(
+                                                            egui::Align::Center,
+                                                        ),
+                                                        |ui| {
+                                                            ui.label(
+                                                                RichText::new(count.to_string())
+                                                                    .monospace()
+                                                                    .color(TEXT_MUTED)
+                                                                    .size(10.0),
+                                                            );
+                                                        },
+                                                    );
+                                                });
+                                            });
+                                    }
+                                    LibRow::EmptyHint(text) => {
                                         ui.horizontal(|ui| {
+                                            ui.add_space(8.0);
                                             ui.label(
-                                                RichText::new(&entry.eco)
-                                                    .monospace()
-                                                    .color(INFO_BLUE)
+                                                RichText::new(text)
+                                                    .color(TEXT_MUTED)
                                                     .size(11.0),
                                             );
-                                            let btn = ui.add(
-                                                egui::Button::new(
-                                                    RichText::new(&entry.name)
-                                                        .color(TEXT_PRIMARY)
-                                                        .size(11.5),
-                                                )
-                                                .frame(false)
-                                                .truncate(),
-                                            );
-                                            if btn.clicked() {
-                                                clicked_entry = Some(cat_idx);
-                                            }
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    ui.label(
-                                                        RichText::new(format!(
-                                                            "{}p",
-                                                            entry.ply_count
-                                                        ))
-                                                        .monospace()
-                                                        .color(TEXT_MUTED)
-                                                        .size(10.5),
-                                                    );
-                                                },
-                                            );
                                         });
-                                    });
-                                if resp.response.interact(egui::Sense::click()).clicked() {
-                                    clicked_entry = Some(cat_idx);
+                                    }
+                                    LibRow::Entry(cat_idx) => {
+                                        let entry = &catalog[cat_idx];
+                                        let is_fav = st.is_favorite(&entry.pgn);
+                                        let selected = st.lib_selected_idx == Some(cat_idx);
+                                        let bg = if selected {
+                                            BG_ELEVATED
+                                        } else {
+                                            egui::Color32::TRANSPARENT
+                                        };
+                                        let mut star_clicked = false;
+                                        let resp = egui::Frame::new()
+                                            .fill(bg)
+                                            .stroke(Stroke::new(
+                                                if selected { 1.0 } else { 0.0 },
+                                                if selected { ACCENT_RED } else { BORDER_SUBTLE },
+                                            ))
+                                            .corner_radius(CornerRadius::same(4))
+                                            .inner_margin(egui::Margin::symmetric(6, 2))
+                                            .show(ui, |ui| {
+                                                ui.set_min_width(ui.available_width());
+                                                ui.horizontal(|ui| {
+                                                    if favorite_star_button(ui, is_fav).clicked() {
+                                                        star_clicked = true;
+                                                        toggle_fav_pgn = Some(entry.pgn.clone());
+                                                    }
+                                                    ui.label(
+                                                        RichText::new(&entry.eco)
+                                                            .monospace()
+                                                            .color(INFO_BLUE)
+                                                            .size(11.0),
+                                                    );
+                                                    let btn = ui.add(
+                                                        egui::Button::new(
+                                                            RichText::new(&entry.name)
+                                                                .color(TEXT_PRIMARY)
+                                                                .size(11.5),
+                                                        )
+                                                        .frame(false)
+                                                        .truncate(),
+                                                    );
+                                                    if btn.clicked() {
+                                                        clicked_entry = Some(cat_idx);
+                                                    }
+                                                    ui.with_layout(
+                                                        egui::Layout::right_to_left(
+                                                            egui::Align::Center,
+                                                        ),
+                                                        |ui| {
+                                                            ui.label(
+                                                                RichText::new(format!(
+                                                                    "{}p",
+                                                                    entry.ply_count
+                                                                ))
+                                                                .monospace()
+                                                                .color(TEXT_MUTED)
+                                                                .size(10.5),
+                                                            );
+                                                        },
+                                                    );
+                                                });
+                                            });
+                                        if !star_clicked
+                                            && resp.response.interact(egui::Sense::click()).clicked()
+                                        {
+                                            clicked_entry = Some(cat_idx);
+                                        }
+                                    }
                                 }
                             }
                         });
+                    if let Some(pgn) = toggle_fav_pgn {
+                        st.toggle_favorite(store, &pgn);
+                    }
                     if let Some(cat_idx) = clicked_entry {
                         st.select_library_entry(cat_idx);
                     }

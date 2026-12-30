@@ -575,8 +575,8 @@ pub fn render_settings_modal(
                         );
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
-                            ui.label("Default Stockfish UCI_Elo:");
-                            ui.add(egui::Slider::new(&mut st.draft.sparring_elo, 1320..=3190));
+                            ui.label("Default Elo Strength:");
+                            ui.add(egui::Slider::new(&mut st.draft.sparring_elo, 200..=3190));
                         });
                         ui.add_space(4.0);
                         ui.label("Optional custom UCI sparring command (e.g. Maia / lc0)");

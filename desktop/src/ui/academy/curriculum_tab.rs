@@ -469,7 +469,10 @@ pub fn render_curriculum_tab(
                     color: arrow_color_for(&a.style),
                 })
                 .collect();
-            let highlights = highlights_from_specs(&step.annotation.highlights);
+            let mut highlights = highlights_from_specs(&step.annotation.highlights);
+            for h in &sess.highlights {
+                highlights.push((h.square, crate::ui::board::square_highlight_color(&h.style)));
+            }
             let props = BoardProps {
                 id_salt: "academy_curriculum_board",
                 fen: &sess.current_fen,

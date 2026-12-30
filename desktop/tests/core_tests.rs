@@ -8,7 +8,7 @@ use totofish_desktop::analysis::drills::{
 };
 use totofish_desktop::analysis::explainer::explain_move;
 use totofish_desktop::analysis::openings::{
-    entry_moves_history, opening_catalog, opening_families, OpeningBook,
+    entry_moves_history, opening_catalog, opening_families, popular_opening_indices, OpeningBook,
 };
 use totofish_desktop::analysis::repertoire::{
     add_repertoire_move, compute_repertoire_srs, export_repertoire_pgn, import_opening_entries,
@@ -498,6 +498,10 @@ fn test_live_stockfish_ultra_review_cache_deep_dive_and_sparring() {
         .play_sparring_move(totofish_desktop::config::STARTING_FEN, 1400, false, 120, None)
         .unwrap();
     assert!(spar.uci.is_some());
+    let spar_chud = svc
+        .play_sparring_move(totofish_desktop::config::STARTING_FEN, 200, false, 120, None)
+        .unwrap();
+    assert!(spar_chud.uci.is_some());
     svc.close();
 }
 
@@ -517,6 +521,12 @@ fn test_opening_catalog_and_batch_import() {
         );
     }
 
+    assert_eq!(
+        popular_opening_indices().len(),
+        58,
+        "expected all 58 curated popular opening PGNs to match catalog"
+    );
+
     let families = opening_families();
     assert!(!families.is_empty());
     let caro: Vec<_> = catalog
@@ -531,6 +541,11 @@ fn test_opening_catalog_and_batch_import() {
     assert!(!hist[0].1.is_empty() && !hist[0].2.is_empty(), "expected uci and san on played ply");
 
     let store = Store::open_in_memory().unwrap();
+    assert!(store.get_opening_favorites().unwrap().is_empty());
+    let favs = vec![caro[0].pgn.clone(), caro[1].pgn.clone()];
+    store.set_opening_favorites(&favs).unwrap();
+    assert_eq!(store.get_opening_favorites().unwrap(), favs);
+
     let rep = store
         .create_repertoire("Caro Batch", "black", totofish_desktop::config::STARTING_FEN)
         .unwrap();
@@ -539,4 +554,27 @@ fn test_opening_catalog_and_batch_import() {
 
     let added2 = import_opening_entries(&store, rep.id, &caro).unwrap();
     assert_eq!(added2, 0, "re-importing identical lines should merge cleanly");
+}
+
+#[test]
+fn test_bundled_icon_assets_decode() {
+    let app_icon =
+        eframe::icon_data::from_png_bytes(include_bytes!("../assets/icons/app_icon_256.png"))
+            .expect("app_icon_256.png should decode");
+    assert_eq!((app_icon.width, app_icon.height), (256, 256));
+
+    let logo_dark =
+        eframe::icon_data::from_png_bytes(include_bytes!("../assets/icons/logo_topbar_dark.png"))
+            .expect("logo_topbar_dark.png should decode");
+    assert_eq!((logo_dark.width, logo_dark.height), (128, 128));
+
+    let logo_light =
+        eframe::icon_data::from_png_bytes(include_bytes!("../assets/icons/logo_topbar_light.png"))
+            .expect("logo_topbar_light.png should decode");
+    assert_eq!((logo_light.width, logo_light.height), (128, 128));
+
+    let ico = include_bytes!("../assets/icons/totofish.ico");
+    assert!(ico.len() > 22);
+    assert_eq!(&ico[0..4], &[0, 0, 1, 0], "valid ICO magic header");
+    assert!(u16::from_le_bytes([ico[4], ico[5]]) >= 5);
 }

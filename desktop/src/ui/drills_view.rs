@@ -14,7 +14,8 @@ use crate::config::{BoardTheme, EngineSettings, STARTING_FEN};
 use crate::db::store::Store;
 use crate::models::{BlownWin, DrillItem, SparringMoveResult, WoodpeckerCycle, WoodpeckerGroup};
 use crate::ui::board::{
-    green_arrow_color, render_board_stage, BoardArrow, BoardInteraction, BoardProps, PlayerStrip,
+    green_arrow_color, render_board_stage, square_highlight_color, BoardArrow, BoardInteraction,
+    BoardProps, PlayerStrip,
 };
 use crate::ui::charts::render_woodpecker_chart;
 use crate::ui::pieces::PieceTextures;
@@ -63,6 +64,7 @@ pub struct DrillsViewState {
     drill_solved: bool,
     drill_failed_once: bool,
     show_hint: bool,
+    show_solution: bool,
     drill_banner: Option<(i8, String)>, // -1 bad, 0 neutral, 1 ok
     drill_start: Instant,
     drill_board: BoardInteraction,
@@ -114,6 +116,7 @@ impl DrillsViewState {
             drill_solved: false,
             drill_failed_once: false,
             show_hint: false,
+            show_solution: false,
             drill_banner: None,
             drill_start: Instant::now(),
             drill_board: BoardInteraction::default(),
@@ -248,6 +251,7 @@ impl DrillsViewState {
                 self.drill_solved = false;
                 self.drill_failed_once = false;
                 self.show_hint = false;
+                self.show_solution = false;
                 let side = d
                     .player_color
                     .as_deref()
@@ -458,7 +462,7 @@ fn render_sparring(
                     });
                     ui.checkbox(&mut st.spar_full, "Full-strength Stockfish");
                     if !st.spar_full && !st.spar_use_custom {
-                        st.spar_elo = st.spar_elo.clamp(1320, 3190);
+                        st.spar_elo = st.spar_elo.clamp(200, 3190);
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new("Elo Strength")
@@ -466,7 +470,7 @@ fn render_sparring(
                                     .strong()
                                     .size(12.0),
                             );
-                            let badge = if st.spar_elo <= 1320 {
+                            let badge = if st.spar_elo <= 200 {
                                 format!("Chud ({})", st.spar_elo)
                             } else if st.spar_elo >= 3190 {
                                 format!("Chad ({})", st.spar_elo)
@@ -481,10 +485,10 @@ fn render_sparring(
                             );
                         });
                         ui.horizontal(|ui| {
-                            if ui.small_button("Chud (1320)").clicked() {
-                                st.spar_elo = 1320;
+                            if ui.small_button("Chud (200)").clicked() {
+                                st.spar_elo = 200;
                             }
-                            ui.add(egui::Slider::new(&mut st.spar_elo, 1320..=3190));
+                            ui.add(egui::Slider::new(&mut st.spar_elo, 200..=3190));
                             if ui.small_button("Chad (3190)").clicked() {
                                 st.spar_elo = 3190;
                             }
@@ -756,16 +760,21 @@ fn render_puzzle_workspace(
             }
         });
 
+    let mut highlights = Vec::new();
     let mut arrows = Vec::new();
-    if st.show_hint {
-        if let Some(ref d) = active_drill {
-            let uci = d
-                .solution_pv
-                .get(st.drill_pv_step)
-                .map(String::as_str)
-                .unwrap_or(d.solution_uci.as_str());
+    if let Some(ref d) = active_drill {
+        let uci = d
+            .solution_pv
+            .get(st.drill_pv_step)
+            .map(String::as_str)
+            .unwrap_or(d.solution_uci.as_str());
+        if st.show_solution {
             if let Some(a) = BoardArrow::from_uci(uci, green_arrow_color()) {
                 arrows.push(a);
+            }
+        } else if st.show_hint {
+            if let Some((from, _to)) = split_uci(uci) {
+                highlights.push((from, square_highlight_color("hint")));
             }
         }
     }
@@ -913,7 +922,8 @@ fn render_puzzle_workspace(
                                         .clicked()
                                     {
                                         st.drill_failed_once = true;
-                                        st.show_hint = true;
+                                        st.show_hint = false;
+                                        st.show_solution = true;
                                         st.drill_solved = true;
                                         st.drill_banner = Some((
                                             -1,
@@ -1082,7 +1092,8 @@ fn render_puzzle_workspace(
                                         }
                                         if ui.button("Skip / Reveal").clicked() {
                                             st.drill_failed_once = true;
-                                            st.show_hint = true;
+                                            st.show_hint = false;
+                                            st.show_solution = true;
                                             st.drill_solved = true;
                                             st.drill_banner = Some((
                                                 -1,
@@ -1195,7 +1206,7 @@ fn render_puzzle_workspace(
                 orientation,
                 theme: board_theme,
                 last_move: st.drill_last_move,
-                highlights: &[],
+                highlights: &highlights,
                 arrows: &arrows,
                 eval_cp: None,
                 eval_mate: None,
@@ -1270,6 +1281,7 @@ fn render_puzzle_workspace(
                                 st.drill_last_move = next_last;
                                 st.drill_pv_step = next_step;
                                 st.show_hint = false;
+                                st.show_solution = false;
 
                                 let finished =
                                     next_step >= d.solution_pv.len().min(3) || next_step == 1;

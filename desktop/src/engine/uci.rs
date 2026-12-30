@@ -4,10 +4,10 @@ use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Context, Result};
-use shakmaty::{Color, Position};
+use shakmaty::{CastlingMode, Color, Position};
 
 use crate::chess_util::{parse_fen, pv_to_san, terminal_white_score, uci_to_san};
 use crate::config::EngineSettings;
@@ -780,17 +780,43 @@ impl StockfishService {
                 eng_opt = Some(p);
             }
             let mut proc = eng_opt.unwrap();
-            if cmd_key.is_empty() {
+            let move_res = if cmd_key.is_empty() && !full_strength && elo < 1320 {
                 if proc.options.contains_key("UCI_LimitStrength") {
-                    let _ = proc.set_option("UCI_LimitStrength", if full_strength { "false" } else { "true" });
-                }
-                if !full_strength && proc.options.contains_key("UCI_Elo") {
-                    let clamped = elo.clamp(1320, 3190);
-                    let _ = proc.set_option("UCI_Elo", &clamped.to_string());
+                    let _ = proc.set_option("UCI_LimitStrength", "false");
                 }
                 let _ = proc.wait_ready();
-            }
-            let move_res = proc.play_move(fen, movetime_ms);
+                let depth = if elo <= 450 {
+                    1
+                } else if elo <= 750 {
+                    2
+                } else if elo <= 1050 {
+                    3
+                } else {
+                    4
+                };
+                let legal_len = board.legal_moves().len().max(1);
+                let mpv = 12.min(legal_len);
+                let lines = proc.analyze(fen, Some(depth), None, mpv, None, None)?;
+                Ok(choose_weakened_move(&board, fen, &lines, elo))
+            } else {
+                if cmd_key.is_empty() {
+                    if proc.options.contains_key("MultiPV") {
+                        let _ = proc.set_option("MultiPV", "1");
+                    }
+                    if proc.options.contains_key("UCI_LimitStrength") {
+                        let _ = proc.set_option(
+                            "UCI_LimitStrength",
+                            if full_strength { "false" } else { "true" },
+                        );
+                    }
+                    if !full_strength && proc.options.contains_key("UCI_Elo") {
+                        let clamped = elo.clamp(1320, 3190);
+                        let _ = proc.set_option("UCI_Elo", &clamped.to_string());
+                    }
+                    let _ = proc.wait_ready();
+                }
+                proc.play_move(fen, movetime_ms)
+            };
             let label = proc.name.clone();
             {
                 let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -849,4 +875,90 @@ impl StockfishService {
             engine_name: engine_label,
         })
     }
+}
+
+fn splitmix64_next(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+fn rand_unit(state: &mut u64) -> f64 {
+    ((splitmix64_next(state) >> 11) as f64) / ((1u64 << 53) as f64)
+}
+
+fn choose_weakened_move(
+    board: &shakmaty::Chess,
+    fen: &str,
+    lines: &[EngineLine],
+    elo: u32,
+) -> Option<String> {
+    let legal = board.legal_moves();
+    if legal.is_empty() {
+        return None;
+    }
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0xCAFE_BABE_1234_5678);
+    let mut seed = nanos ^ (elo as u64).wrapping_mul(0x517C_C1B7_2722_0A95);
+    for b in fen.bytes() {
+        seed = seed.rotate_left(5) ^ (b as u64);
+    }
+
+    let clamped = elo.clamp(200, 1320);
+    let p_rand = if clamped < 700 {
+        0.40 * (1.0 - ((clamped - 200) as f64 / 500.0))
+    } else {
+        0.0
+    };
+    if p_rand > 0.0 && rand_unit(&mut seed) < p_rand {
+        let idx = (splitmix64_next(&mut seed) as usize) % legal.len();
+        return Some(legal[idx].to_uci(CastlingMode::Standard).to_string());
+    }
+
+    let is_white = board.turn() == Color::White;
+    let t = ((clamped - 200) as f64) / 1120.0;
+    let temp = 550.0 * (1.0 - t) + 70.0 * t;
+
+    let mut cands: Vec<(String, f64)> = Vec::with_capacity(lines.len());
+    for line in lines {
+        let Some(uci) = line.pv.first() else { continue };
+        let white_cp = match line.mate {
+            Some(m) if m > 0 => 800.0,
+            Some(m) if m < 0 => -800.0,
+            _ => (line.cp.unwrap_or(0) as f64).clamp(-800.0, 800.0),
+        };
+        let mover_cp = if is_white { white_cp } else { -white_cp };
+        cands.push((uci.clone(), mover_cp));
+    }
+
+    if cands.is_empty() {
+        return Some(legal[0].to_uci(CastlingMode::Standard).to_string());
+    }
+
+    let max_score = cands
+        .iter()
+        .map(|(_, s)| *s)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let weights: Vec<f64> = cands
+        .iter()
+        .map(|(_, s)| ((s - max_score) / temp).exp())
+        .collect();
+    let total: f64 = weights.iter().sum();
+    if !total.is_finite() || total <= 0.0 {
+        return Some(cands[0].0.clone());
+    }
+
+    let mut target = rand_unit(&mut seed) * total;
+    for ((uci, _), w) in cands.iter().zip(weights.iter()) {
+        if target <= *w {
+            return Some(uci.clone());
+        }
+        target -= *w;
+    }
+    Some(cands[cands.len() - 1].0.clone())
 }

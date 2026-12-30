@@ -293,7 +293,7 @@ impl EngineSettings {
         self.review_depth = self.review_depth.clamp(6, 36);
         self.deep_depth = self.deep_depth.clamp(10, 50);
         self.deep_multipv = self.deep_multipv.clamp(1, 5);
-        self.sparring_elo = self.sparring_elo.clamp(1320, 3190);
+        self.sparring_elo = self.sparring_elo.clamp(200, 3190);
         self.llm_provider = match self.llm_provider.trim().to_ascii_lowercase().as_str() {
             "openai" => "openai".to_string(),
             _ => "ollama".to_string(),

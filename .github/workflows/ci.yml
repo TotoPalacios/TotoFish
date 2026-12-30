@@ -99,7 +99,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v0.3.0"
+          VERSION=$(sed -n 's/^version = "\([^"]*\)"/\1/p' desktop/Cargo.toml | head -n 1)
+          TAG="v${VERSION}"
           chmod +x artifacts/TotoFish-linux-x64
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" artifacts/TotoFish.exe artifacts/TotoFish-linux-x64 --clobber

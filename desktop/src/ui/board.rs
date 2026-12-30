@@ -513,6 +513,15 @@ pub fn render_board_stage(
                     for &(hsq, hcol) in props.highlights {
                         if hsq == sq {
                             painter.rect_filled(sq_rect, CornerRadius::ZERO, hcol);
+                            painter.rect_stroke(
+                                sq_rect,
+                                CornerRadius::ZERO,
+                                Stroke::new(
+                                    2.5,
+                                    Color32::from_rgba_unmultiplied(hcol.r(), hcol.g(), hcol.b(), 220),
+                                ),
+                                StrokeKind::Inside,
+                            );
                         }
                     }
 
@@ -816,6 +825,7 @@ pub fn amber_arrow_color() -> Color32 {
 
 pub fn square_highlight_color(style: &str) -> Color32 {
     match style {
+        "hint" => Color32::from_rgba_unmultiplied(GREEN.r(), GREEN.g(), GREEN.b(), 105),
         "green" => Color32::from_rgba_unmultiplied(GREEN.r(), GREEN.g(), GREEN.b(), 90),
         "blue" => Color32::from_rgba_unmultiplied(INFO_BLUE.r(), INFO_BLUE.g(), INFO_BLUE.b(), 90),
         "amber" => Color32::from_rgba_unmultiplied(0xF5, 0x9E, 0x0B, 90),
