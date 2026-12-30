@@ -2127,6 +2127,7 @@ impl eframe::App for TotoFishApp {
                     };
                     let props = HomeViewProps {
                         games: &self.games,
+                        pieces: &self.pieces,
                         engine_available: self.engine_status.available,
                         engine_name: self.engine_status.name.as_deref(),
                         pro_details: self.pro_details,
