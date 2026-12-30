@@ -127,15 +127,9 @@ pub fn render_eval_timeline(ui: &mut Ui, moves: &[MoveReview], current_ply: usiz
     let bg = if pal.is_light {
         pal.bg_chart
     } else {
-        Color32::from_rgb(0x09, 0x0B, 0x10)
+        pal.bg_surface
     };
-    painter.rect(
-        outer,
-        CornerRadius::same(8),
-        bg,
-        Stroke::new(1.0, pal.border_subtle),
-        StrokeKind::Inside,
-    );
+    painter.rect_filled(outer, CornerRadius::same(8), bg);
 
     let pad_left = 30.0;
     let pad_right = 12.0;
@@ -168,7 +162,7 @@ pub fn render_eval_timeline(ui: &mut Ui, moves: &[MoveReview], current_ply: usiz
     let grid_col = if pal.is_light {
         Color32::from_rgba_unmultiplied(0x14, 0x17, 0x1F, 22)
     } else {
-        Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 16)
+        Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 14)
     };
     for &lvl in &[6.0_f32, 4.0, 2.0, 0.0, -2.0, -4.0, -6.0] {
         let y = y_for(lvl);
@@ -187,7 +181,7 @@ pub fn render_eval_timeline(ui: &mut Ui, moves: &[MoveReview], current_ply: usiz
             Pos2::new(plot.left() - 5.0, y),
             Align2::RIGHT_CENTER,
             lbl,
-            FontId::monospace(8.5),
+            FontId::monospace(9.5),
             pal.text_muted,
         );
     }
@@ -208,7 +202,7 @@ pub fn render_eval_timeline(ui: &mut Ui, moves: &[MoveReview], current_ply: usiz
             Pos2::new(x, outer.bottom() - 8.0),
             Align2::CENTER_CENTER,
             mv_num.to_string(),
-            FontId::monospace(8.5),
+            FontId::monospace(9.5),
             pal.text_muted,
         );
     }
@@ -240,7 +234,7 @@ pub fn render_eval_timeline(ui: &mut Ui, moves: &[MoveReview], current_ply: usiz
         painter.line_segment([a, b], Stroke::new(1.7, seg_col));
     }
 
-    // Highlight best Giga/Great move and worst Troll/Mistake move with floating callout pills
+    // Highlight best Giga/Great move and worst Troll/Mistake move with non-overlapping pills
     let top_giga = moves
         .iter()
         .find(|m| m.classification == "brilliant")
@@ -250,7 +244,8 @@ pub fn render_eval_timeline(ui: &mut Ui, moves: &[MoveReview], current_ply: usiz
         .filter(|m| matches!(m.classification.as_str(), "blunder" | "missed_win"))
         .max_by(|a, b| a.win_loss.partial_cmp(&b.win_loss).unwrap_or(std::cmp::Ordering::Equal));
 
-    for (opt_mv, above) in [(top_giga, true), (top_troll, false)] {
+    let mut placed_rects: Vec<Rect> = Vec::new();
+    for (opt_mv, prefer_top) in [(top_giga, true), (top_troll, false)] {
         if let Some(m) = opt_mv {
             let meta = grade_meta(&m.classification);
             let pt = pts[m.ply.min(pts.len() - 1)].0;
@@ -261,33 +256,41 @@ pub fn render_eval_timeline(ui: &mut Ui, moves: &[MoveReview], current_ply: usiz
             );
             painter.circle_filled(pt, 3.2, meta.color);
 
-            let pill_w = 112.0;
-            let pill_h = 26.0;
-            let px = (pt.x - pill_w * 0.5).clamp(plot.left() + 2.0, plot.right() - pill_w - 2.0);
-            let py = if above {
-                (pt.y - pill_h - 8.0).max(outer.top() + 3.0)
+            let pill_w = 118.0;
+            let pill_h = 28.0;
+            let mut px = (pt.x - pill_w * 0.5).clamp(plot.left() + 4.0, plot.right() - pill_w - 4.0);
+            let mut py = if prefer_top {
+                outer.top() + 8.0
             } else {
-                (pt.y + 8.0).min(plot.bottom() - pill_h - 2.0)
+                plot.bottom() - pill_h - 4.0
             };
-            let pr = Rect::from_min_size(Pos2::new(px, py), Vec2::new(pill_w, pill_h));
-            let pill_bg = Color32::from_rgba_unmultiplied(0x0D, 0x11, 0x18, 232);
-            painter.rect_filled(pr, CornerRadius::same(5), pill_bg);
-            painter.rect_stroke(
-                pr,
-                CornerRadius::same(5),
-                Stroke::new(1.0, meta.color),
-                StrokeKind::Inside,
-            );
+            let mut pr = Rect::from_min_size(Pos2::new(px, py), Vec2::new(pill_w, pill_h));
+            if placed_rects.iter().any(|r| r.expand(4.0).intersects(pr)) {
+                // Shift horizontally to avoid colliding with the first callout pill
+                px = (px + pill_w + 10.0).min(plot.right() - pill_w - 4.0);
+                if placed_rects.iter().any(|r| r.expand(4.0).intersects(Rect::from_min_size(Pos2::new(px, py), Vec2::new(pill_w, pill_h)))) {
+                    py = if prefer_top {
+                        plot.bottom() - pill_h - 4.0
+                    } else {
+                        outer.top() + 8.0
+                    };
+                }
+                pr = Rect::from_min_size(Pos2::new(px, py), Vec2::new(pill_w, pill_h));
+            }
+            placed_rects.push(pr);
+
+            let pill_bg = Color32::from_rgba_unmultiplied(0x11, 0x13, 0x19, 238);
+            painter.rect_filled(pr, CornerRadius::same(6), pill_bg);
             painter.text(
-                Pos2::new(pr.center().x, pr.top() + 8.0),
+                Pos2::new(pr.center().x, pr.top() + 9.0),
                 Align2::CENTER_CENTER,
                 format!("{} {}", meta.label.to_uppercase(), meta.glyph),
-                FontId::monospace(7.8),
+                FontId::monospace(8.5),
                 meta.color,
             );
             let sep = if m.color == "white" { "." } else { "..." };
             painter.text(
-                Pos2::new(pr.center().x, pr.bottom() - 7.5),
+                Pos2::new(pr.center().x, pr.bottom() - 8.5),
                 Align2::CENTER_CENTER,
                 format!(
                     "{}{} {} ({})",
@@ -296,7 +299,7 @@ pub fn render_eval_timeline(ui: &mut Ui, moves: &[MoveReview], current_ply: usiz
                     m.san,
                     format_eval(m.eval_after_cp, m.mate_after)
                 ),
-                FontId::monospace(7.5),
+                FontId::monospace(8.2),
                 Color32::from_rgb(0xE6, 0xEC, 0xF5),
             );
         }

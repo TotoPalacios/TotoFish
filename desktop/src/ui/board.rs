@@ -186,19 +186,13 @@ fn render_eval_bar(ui: &mut Ui, height: f32, cp: Option<i32>, mate: Option<i32>,
     let painter = ui.painter_at(rect);
     let white_pct = (eval_to_win_pct(cp, mate) / 100.0).clamp(0.03, 0.97) as f32;
 
-    // Outer sleek dark capsule matching the Game Review mockup
+    // Outer sleek dark capsule (borderless pure studio surface)
     let capsule_bg = if pal.is_light {
         pal.bg_surface
     } else {
-        Color32::from_rgb(0x12, 0x15, 0x1C)
+        pal.bg_surface
     };
     painter.rect_filled(rect, CornerRadius::same(8), capsule_bg);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(8),
-        Stroke::new(1.0, pal.border_subtle),
-        StrokeKind::Inside,
-    );
 
     let label = format_eval(cp, mate);
     painter.text(
@@ -224,12 +218,6 @@ fn render_eval_bar(ui: &mut Ui, height: f32, cp: Option<i32>, mate: Option<i32>,
         Rect::from_min_max(Pos2::new(track.left(), track.bottom() - wh), track.max)
     };
     painter.rect_filled(w_rect, CornerRadius::same(4), light_col);
-    painter.rect_stroke(
-        track,
-        CornerRadius::same(4),
-        Stroke::new(1.0, pal.border),
-        StrokeKind::Inside,
-    );
 
     let pct_lbl = format!("{:.0}%", white_pct * 100.0);
     painter.text(
@@ -253,13 +241,7 @@ fn render_player_strip(ui: &mut Ui, width: f32, p: &PlayerStrip<'_>, mat_lead: i
                 Color32::from_rgb(0x20, 0x26, 0x30)
             };
             let (sr, _) = ui.allocate_exact_size(Vec2::splat(11.0), Sense::hover());
-            ui.painter().rect(
-                sr,
-                CornerRadius::same(3),
-                swatch_color,
-                Stroke::new(1.0, pal.border),
-                StrokeKind::Inside,
-            );
+            ui.painter().rect_filled(sr, CornerRadius::same(3), swatch_color);
             ui.label(
                 egui::RichText::new(p.name)
                     .color(pal.text_primary)
@@ -289,10 +271,7 @@ fn render_player_strip(ui: &mut Ui, width: f32, p: &PlayerStrip<'_>, mat_lead: i
                         let low = clk < 30.0;
                         egui::Frame::new()
                             .fill(if low { pal.accent_soft } else { pal.bg_elevated })
-                            .stroke(Stroke::new(
-                                1.0,
-                                if low { pal.accent } else { pal.border_subtle },
-                            ))
+                            .stroke(Stroke::NONE)
                             .corner_radius(CornerRadius::same(6))
                             .inner_margin(egui::Margin::symmetric(8, 3))
                             .show(ui, |ui| {
@@ -307,8 +286,8 @@ fn render_player_strip(ui: &mut Ui, width: f32, p: &PlayerStrip<'_>, mat_lead: i
                 }
                 if let Some(acc) = p.accuracy {
                     egui::Frame::new()
-                        .fill(pal.bg_surface)
-                        .stroke(Stroke::new(1.0, pal.border_subtle))
+                        .fill(pal.bg_elevated)
+                        .stroke(Stroke::NONE)
                         .corner_radius(CornerRadius::same(6))
                         .inner_margin(egui::Margin::symmetric(7, 3))
                         .show(ui, |ui| {
@@ -345,7 +324,7 @@ pub fn render_board_stage(
         BTreeMap::new()
     };
     let (w_lead, b_lead) = material_diff(props.fen);
-    let eval_w = if props.show_eval_bar { 32.0 } else { 0.0 };
+    let eval_w = if props.show_eval_bar { 42.0 } else { 0.0 };
     let avail = ui.available_size();
     let board_size = (avail.x - eval_w - 16.0)
         .min(avail.y - 104.0)
@@ -392,15 +371,9 @@ pub fn render_board_stage(
                 Sense::click_and_drag(),
             );
             board_rect = rect;
-            // Subtle gallery matte frame around the board
+            // Subtle borderless matte behind the board
             let matte_rect = rect.expand(4.0);
             ui.painter().rect_filled(matte_rect, CornerRadius::same(6), pal.bg_surface);
-            ui.painter().rect_stroke(
-                matte_rect,
-                CornerRadius::same(6),
-                Stroke::new(1.0, pal.border),
-                StrokeKind::Outside,
-            );
             let painter = ui.painter_at(rect);
 
             // pointer interaction for click-to-move, drag-and-drop, and right-click arrows

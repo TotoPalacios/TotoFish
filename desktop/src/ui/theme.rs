@@ -8,13 +8,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::BoardTheme;
 
-// Editorial Crimson Studio (Obsidian) default palette constants
-pub const BG_BASE: Color32 = Color32::from_rgb(0x09, 0x0B, 0x0F);
-pub const BG_SURFACE: Color32 = Color32::from_rgb(0x11, 0x15, 0x1C);
-pub const BG_ELEVATED: Color32 = Color32::from_rgb(0x18, 0x1E, 0x27);
-pub const BG_CHART: Color32 = Color32::from_rgb(0x0B, 0x0E, 0x14);
-pub const BORDER: Color32 = Color32::from_rgb(0x28, 0x30, 0x3D);
-pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(0x1C, 0x23, 0x2E);
+// Editorial Crimson Studio (Pure Obsidian) default palette constants
+pub const BG_BASE: Color32 = Color32::from_rgb(0x05, 0x06, 0x08);
+pub const BG_SURFACE: Color32 = Color32::from_rgb(0x09, 0x0B, 0x0F);
+pub const BG_ELEVATED: Color32 = Color32::from_rgb(0x11, 0x13, 0x19);
+pub const BG_CHART: Color32 = Color32::from_rgb(0x07, 0x08, 0x0C);
+pub const BORDER: Color32 = Color32::from_rgb(0x23, 0x27, 0x31);
+pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(0x16, 0x19, 0x21);
 pub const ACCENT_RED: Color32 = Color32::from_rgb(0xE2, 0x21, 0x1C);
 pub const ACCENT_RED_HOVER: Color32 = Color32::from_rgb(0xC9, 0x1B, 0x16);
 pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xF3, 0xF6, 0xFA);
@@ -324,28 +324,28 @@ pub fn apply_theme(ctx: &egui::Context, theme: UiTheme) {
     visuals.menu_corner_radius = CornerRadius::same(10);
 
     visuals.widgets.noninteractive.bg_fill = p.bg_surface;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.border_subtle);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::NONE;
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.text_secondary);
     visuals.widgets.noninteractive.corner_radius = CornerRadius::same(8);
 
     visuals.widgets.inactive.bg_fill = p.bg_elevated;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, p.border_subtle);
+    visuals.widgets.inactive.bg_stroke = Stroke::NONE;
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, p.text_primary);
     visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
 
     visuals.widgets.hovered.bg_fill = if p.is_light {
         Color32::from_rgb(0xE7, 0xE2, 0xD8)
     } else {
-        Color32::from_rgb(0x21, 0x28, 0x34)
+        Color32::from_rgb(0x1B, 0x1F, 0x28)
     };
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, p.border);
+    visuals.widgets.hovered.bg_stroke = Stroke::NONE;
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, p.text_primary);
     visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
 
     visuals.widgets.active.bg_fill = if p.is_light {
         Color32::from_rgb(0xDF, 0xDA, 0xCE)
     } else {
-        Color32::from_rgb(0x2A, 0x33, 0x42)
+        Color32::from_rgb(0x23, 0x28, 0x34)
     };
     visuals.widgets.active.bg_stroke = Stroke::new(1.0, p.accent);
     visuals.widgets.active.fg_stroke = Stroke::new(1.0, p.text_primary);
@@ -363,7 +363,7 @@ pub fn apply_theme(ctx: &egui::Context, theme: UiTheme) {
 pub fn card_frame() -> egui::Frame {
     egui::Frame::new()
         .fill(BG_SURFACE)
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+        .stroke(Stroke::NONE)
         .corner_radius(CornerRadius::same(10))
         .inner_margin(egui::Margin::same(14))
 }
@@ -371,7 +371,7 @@ pub fn card_frame() -> egui::Frame {
 pub fn subtle_card_frame() -> egui::Frame {
     egui::Frame::new()
         .fill(BG_ELEVATED)
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+        .stroke(Stroke::NONE)
         .corner_radius(CornerRadius::same(8))
         .inner_margin(egui::Margin::same(11))
 }
@@ -379,7 +379,7 @@ pub fn subtle_card_frame() -> egui::Frame {
 pub fn studio_card(p: Palette) -> egui::Frame {
     egui::Frame::new()
         .fill(p.bg_surface)
-        .stroke(Stroke::new(1.0, p.border_subtle))
+        .stroke(Stroke::NONE)
         .corner_radius(CornerRadius::same(12))
         .inner_margin(egui::Margin::same(16))
 }
@@ -387,7 +387,7 @@ pub fn studio_card(p: Palette) -> egui::Frame {
 pub fn studio_card_elevated(p: Palette) -> egui::Frame {
     egui::Frame::new()
         .fill(p.bg_elevated)
-        .stroke(Stroke::new(1.0, p.border_subtle))
+        .stroke(Stroke::NONE)
         .corner_radius(CornerRadius::same(10))
         .inner_margin(egui::Margin::same(12))
 }

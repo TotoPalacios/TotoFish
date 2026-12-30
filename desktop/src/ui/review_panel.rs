@@ -37,6 +37,7 @@ pub struct ReviewPanelState {
     tb_tx: Sender<(String, TablebaseResponse)>,
     tb_rx: Receiver<(String, TablebaseResponse)>,
     pub export_status: Option<String>,
+    pub selected_grade_filter: Option<String>,
 }
 
 impl Default for ReviewPanelState {
@@ -51,6 +52,7 @@ impl Default for ReviewPanelState {
             tb_tx,
             tb_rx,
             export_status: None,
+            selected_grade_filter: None,
         }
     }
 }
@@ -751,19 +753,15 @@ fn render_summary_tab(
         return;
     };
 
-    ui.add_space(8.0);
+    ui.add_space(10.0);
     egui::ScrollArea::vertical()
         .id_salt("summary_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            // 1. White vs Black Matchup Comparison Bar
-            let row_w = ui.available_width();
-            let vs_w = 26.0;
-            let card_w = ((row_w - vs_w - 16.0) * 0.5).max(120.0);
-            ui.horizontal(|ui| {
+            // 1. White vs Black Matchup Comparison Bar (2 clean borderless columns, zero width inflation)
+            ui.columns(2, |cols| {
                 render_player_matchup_card(
-                    ui,
-                    card_w,
+                    &mut cols[0],
                     p,
                     true,
                     &game.white_player,
@@ -772,15 +770,8 @@ fn render_summary_tab(
                     review.summary.estimated_elo.as_ref().map(|e| e.white),
                     props.pro_details,
                 );
-                ui.add_sized(
-                    [vs_w, 46.0],
-                    egui::Label::new(
-                        display_text("VS", 11.0).color(p.text_muted).strong(),
-                    ),
-                );
                 render_player_matchup_card(
-                    ui,
-                    card_w,
+                    &mut cols[1],
                     p,
                     false,
                     &game.black_player,
@@ -791,7 +782,7 @@ fn render_summary_tab(
                 );
             });
 
-            ui.add_space(8.0);
+            ui.add_space(10.0);
 
             // 2. Editorial One-Line Game Narrative
             let giga_total = review.summary.white.get("brilliant").copied().unwrap_or(0)
@@ -814,7 +805,7 @@ fn render_summary_tab(
                 )
             } else if troll_total > 0 {
                 format!(
-                    "Solid fight decided by {} Troll move{} - click any key moment below to replay.",
+                    "Solid fight decided by {} Troll move{} - click any grade or key moment below to jump straight to it.",
                     troll_total,
                     if troll_total == 1 { "" } else { "s" }
                 )
@@ -824,67 +815,199 @@ fn render_summary_tab(
                     review.white_accuracy, review.black_accuracy
                 )
             };
-            ui.label(RichText::new(narrative).color(p.text_secondary).size(12.0));
+            ui.label(RichText::new(narrative).color(p.text_secondary).size(13.0));
 
-            ui.add_space(10.0);
+            ui.add_space(12.0);
 
-            // 3. 4x2 Move Classification Pill Grid (Giga, Great, Best, Excellent / Book, Inaccuracy, Mistake, Troll)
-            const PILL_ROWS: [[&str; 4]; 2] = [
-                ["brilliant", "great", "best", "excellent"],
-                ["book", "inaccuracy", "mistake", "blunder"],
+            // 3. Clickable 2x4 Move Classification Pill Grid (readable sizing, zero panel widening)
+            const PILL_ROWS: [[&str; 2]; 4] = [
+                ["brilliant", "great"],
+                ["best", "excellent"],
+                ["book", "inaccuracy"],
+                ["mistake", "blunder"],
             ];
+            let mut clicked_grade: Option<&'static str> = None;
             for row in PILL_ROWS {
-                ui.columns(4, |cols| {
+                ui.columns(2, |cols| {
                     for (ci, cls) in row.iter().enumerate() {
                         let meta = grade_meta(cls);
                         let wc = review.summary.white.get(*cls).copied().unwrap_or(0);
                         let bc = review.summary.black.get(*cls).copied().unwrap_or(0);
                         let total = wc + bc;
-                        render_grade_stat_pill(&mut cols[ci], p, meta.label, meta.glyph, meta.color, total, wc, bc, props.pro_details);
+                        let is_selected = st.selected_grade_filter.as_deref() == Some(*cls);
+                        if render_grade_stat_pill(
+                            &mut cols[ci],
+                            p,
+                            meta.label,
+                            meta.glyph,
+                            meta.color,
+                            total,
+                            wc,
+                            bc,
+                            is_selected,
+                            props.pro_details,
+                        ) {
+                            clicked_grade = Some(*cls);
+                        }
                     }
                 });
                 ui.add_space(6.0);
             }
 
-            ui.add_space(8.0);
+            if let Some(cls) = clicked_grade {
+                if st.selected_grade_filter.as_deref() == Some(cls) {
+                    st.selected_grade_filter = None;
+                } else {
+                    st.selected_grade_filter = Some(cls.to_string());
+                    if let Some(first) = review.moves.iter().find(|m| m.classification == cls) {
+                        actions.select_ply = Some(first.ply);
+                    }
+                }
+            }
 
-            // 4. EVALUATION TIMELINE
-            section_kicker(ui, p, "EVALUATION TIMELINE");
-            ui.add_space(5.0);
-            if let Some(clicked_ply) = render_eval_timeline(ui, &review.moves, props.current_ply) {
-                actions.select_ply = Some(clicked_ply);
+            // Show all matching moves immediately when a grade pill is selected!
+            if let Some(filter_cls) = st.selected_grade_filter.clone() {
+                let meta = grade_meta(&filter_cls);
+                let matching: Vec<&MoveReview> = review
+                    .moves
+                    .iter()
+                    .filter(|m| m.classification == filter_cls)
+                    .collect();
+                ui.add_space(6.0);
+                studio_card_elevated(p).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            display_text(
+                                format!(
+                                    "{} {} MOVES ({})",
+                                    meta.label.to_uppercase(),
+                                    meta.glyph,
+                                    matching.len()
+                                ),
+                                12.0,
+                            )
+                            .color(meta.color)
+                            .strong(),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("Clear").clicked() {
+                                st.selected_grade_filter = None;
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+                    if matching.is_empty() {
+                        ui.label(
+                            RichText::new(format!("No {} moves in this match.", meta.label))
+                                .color(p.text_muted)
+                                .size(12.5),
+                        );
+                    } else {
+                        for mv in matching {
+                            let sep = if mv.color == "white" { "." } else { "..." };
+                            let active = props.current_ply == mv.ply;
+                            let eval_s = format_eval(mv.eval_after_cp, mv.mate_after);
+                            let line_bg = if active {
+                                egui::Color32::from_rgba_unmultiplied(
+                                    meta.color.r(),
+                                    meta.color.g(),
+                                    meta.color.b(),
+                                    34,
+                                )
+                            } else {
+                                egui::Color32::TRANSPARENT
+                            };
+                            egui::Frame::new()
+                                .fill(line_bg)
+                                .corner_radius(egui::CornerRadius::same(6))
+                                .inner_margin(egui::Margin::symmetric(8, 5))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let label = format!("{}{} {}", mv.move_number, sep, mv.san);
+                                        let resp = ui.add(
+                                            egui::Button::new(
+                                                RichText::new(label)
+                                                    .monospace()
+                                                    .strong()
+                                                    .color(if active { meta.color } else { p.text_primary })
+                                                    .size(13.0),
+                                            )
+                                            .frame(false),
+                                        );
+                                        if resp.hovered() {
+                                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                        }
+                                        if resp.clicked() {
+                                            actions.select_ply = Some(mv.ply);
+                                        }
+                                        if !mv.headline.is_empty() {
+                                            ui.label(
+                                                RichText::new(format!("- {}", mv.headline))
+                                                    .color(p.text_secondary)
+                                                    .size(12.0),
+                                            );
+                                        }
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    RichText::new(eval_s)
+                                                        .monospace()
+                                                        .color(p.text_muted)
+                                                        .size(12.0),
+                                                );
+                                            },
+                                        );
+                                    });
+                                });
+                        }
+                    }
+                });
             }
 
             ui.add_space(12.0);
 
-            // 5. KEY MOMENTS & MOVE BREAKDOWN (2 columns)
-            section_kicker(ui, p, "KEY MOMENTS & MOVE BREAKDOWN");
+            // 4. EVALUATION TIMELINE
+            section_kicker(ui, p, "EVALUATION TIMELINE");
             ui.add_space(6.0);
-            ui.columns(2, |cols| {
-                // Left column: Highlighted Key Moments with explanations
-                cols[0].vertical(|ui| {
-                    if review.summary.key_moments.is_empty() {
-                        ui.label(
-                            RichText::new("No dramatic swings detected in this match.")
-                                .color(p.text_muted)
-                                .size(11.5),
-                        );
-                    } else {
-                        for km in review.summary.key_moments.iter().take(4) {
-                            let meta = grade_meta(&km.classification);
-                            let sep = if km.color == "white" { "." } else { "..." };
-                            let eval_str = review
-                                .moves
-                                .get(km.ply.saturating_sub(1))
-                                .map(|m| format!(" ({})", format_eval(m.eval_after_cp, m.mate_after)))
-                                .unwrap_or_default();
+            if let Some(clicked_ply) = render_eval_timeline(ui, &review.moves, props.current_ply) {
+                actions.select_ply = Some(clicked_ply);
+            }
+
+            ui.add_space(14.0);
+
+            // 5. KEY MOMENTS
+            section_kicker(ui, p, "KEY MOMENTS");
+            ui.add_space(6.0);
+            if review.summary.key_moments.is_empty() {
+                ui.label(
+                    RichText::new("No dramatic swings detected in this match.")
+                        .color(p.text_muted)
+                        .size(12.5),
+                );
+            } else {
+                for km in review.summary.key_moments.iter().take(5) {
+                    let meta = grade_meta(&km.classification);
+                    let sep = if km.color == "white" { "." } else { "..." };
+                    let eval_str = review
+                        .moves
+                        .get(km.ply.saturating_sub(1))
+                        .map(|m| format!(" ({})", format_eval(m.eval_after_cp, m.mate_after)))
+                        .unwrap_or_default();
+                    let active = props.current_ply == km.ply;
+                    let bg = if active { p.bg_elevated } else { egui::Color32::TRANSPARENT };
+                    egui::Frame::new()
+                        .fill(bg)
+                        .corner_radius(egui::CornerRadius::same(7))
+                        .inner_margin(egui::Margin::symmetric(8, 6))
+                        .show(ui, |ui| {
                             let title = format!(
                                 "* {} {} - {}{} {}{}",
                                 meta.label, meta.glyph, km.move_number, sep, km.san, eval_str
                             );
                             let resp = ui.add(
                                 egui::Button::new(
-                                    RichText::new(title).color(meta.color).strong().size(11.5),
+                                    RichText::new(title).color(meta.color).strong().size(13.0),
                                 )
                                 .frame(false),
                             );
@@ -898,96 +1021,45 @@ fn render_summary_tab(
                                 ui.label(
                                     RichText::new(&km.headline)
                                         .color(p.text_secondary)
-                                        .size(11.0),
+                                        .size(12.0),
                                 );
                             }
-                            ui.add_space(5.0);
-                        }
-                    }
-                });
-
-                // Right column: Compact Move Breakdown list with colored grade chips
-                cols[1].vertical(|ui| {
-                    let notable: Vec<&MoveReview> = review
-                        .moves
-                        .iter()
-                        .filter(|m| {
-                            matches!(
-                                m.classification.as_str(),
-                                "brilliant" | "great" | "blunder" | "missed_win" | "mistake" | "inaccuracy"
-                            )
-                        })
-                        .take(7)
-                        .collect();
-                    let list: Vec<&MoveReview> = if !notable.is_empty() {
-                        notable
-                    } else {
-                        review.moves.iter().take(7).collect()
-                    };
-                    for mv in list {
-                        let meta = grade_meta(&mv.classification);
-                        let sep = if mv.color == "white" { "." } else { "..." };
-                        let active = props.current_ply == mv.ply;
-                        ui.horizontal(|ui| {
-                            let mv_txt = format!("{}{} {}", mv.move_number, sep, mv.san);
-                            let resp = ui.add(
-                                egui::Button::new(
-                                    RichText::new(mv_txt)
-                                        .monospace()
-                                        .color(if active { p.accent } else { p.text_primary })
-                                        .size(11.5),
-                                )
-                                .frame(false),
-                            );
-                            if resp.hovered() {
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                            }
-                            if resp.clicked() {
-                                actions.select_ply = Some(mv.ply);
-                            }
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                badge_chip(
-                                    ui,
-                                    &format!("{} {}", meta.label, meta.glyph),
-                                    meta.color,
-                                    meta.bg,
-                                );
-                            });
                         });
-                    }
-                });
-            });
+                }
+            }
 
             if props.pro_details {
                 if let Some(ref pa) = review.summary.phase_accuracy {
-                    ui.add_space(10.0);
+                    ui.add_space(12.0);
                     section_kicker(ui, p, "PHASE ACCURACY");
                     ui.add_space(4.0);
                     egui::Grid::new("phase_acc_grid")
                         .num_columns(3)
-                        .spacing([20.0, 4.0])
+                        .spacing([20.0, 5.0])
                         .show(ui, |ui| {
-                            ui.label(RichText::new("Phase").color(p.text_muted));
-                            ui.label(RichText::new("White").color(p.text_muted));
-                            ui.label(RichText::new("Black").color(p.text_muted));
+                            ui.label(RichText::new("Phase").color(p.text_muted).size(12.0));
+                            ui.label(RichText::new("White").color(p.text_muted).size(12.0));
+                            ui.label(RichText::new("Black").color(p.text_muted).size(12.0));
                             ui.end_row();
                             for (name, wv, bv) in [
                                 ("Opening", pa.white.opening, pa.black.opening),
                                 ("Middlegame", pa.white.middlegame, pa.black.middlegame),
                                 ("Endgame", pa.white.endgame, pa.black.endgame),
                             ] {
-                                ui.label(name);
+                                ui.label(RichText::new(name).size(12.5));
                                 ui.label(
                                     RichText::new(
                                         wv.map(|v| format!("{:.1}%", v)).unwrap_or_else(|| "-".into()),
                                     )
-                                    .monospace(),
+                                    .monospace()
+                                    .size(12.5),
                                 );
                                 ui.label(
                                     RichText::new(
                                         bv.map(|v| format!("{:.1}%", v)).unwrap_or_else(|| "-".into()),
                                     )
-                                    .monospace(),
+                                    .monospace()
+                                    .size(12.5),
                                 );
                                 ui.end_row();
                             }
@@ -995,9 +1067,9 @@ fn render_summary_tab(
                 }
             }
 
-            ui.add_space(10.0);
+            ui.add_space(12.0);
             ui.horizontal(|ui| {
-                if ui.small_button("Export Annotated PGN").clicked() {
+                if ui.button("Export Annotated PGN").clicked() {
                     let default_name = format!(
                         "{}_vs_{}_reviewed.pgn",
                         game.white_player.replace(' ', "_"),
@@ -1026,51 +1098,50 @@ fn render_summary_tab(
                             } else {
                                 op.clone()
                             };
-                            ui.label(RichText::new(lbl).color(p.text_muted).size(11.0));
+                            ui.label(RichText::new(lbl).color(p.text_muted).size(12.0));
                         });
                     }
                 }
             });
             if let Some(ref msg) = st.export_status {
-                ui.label(RichText::new(msg).color(p.text_secondary).size(11.0));
+                ui.label(RichText::new(msg).color(p.text_secondary).size(12.0));
             }
 
-        if props.pro_details {
-            if let Some(ref t) = review.summary.timing {
-                ui.add_space(8.0);
-                studio_card_elevated(p).show(ui, |ui| {
-                    section_kicker(ui, p, "REVIEW TELEMETRY");
-                    ui.label(
-                        RichText::new(format!(
-                            "{:.2}s  |  mode: {}  |  avg d{:.1}  |  workers: {}",
-                            t.elapsed_ms as f64 / 1000.0,
-                            t.mode,
-                            t.avg_depth,
-                            t.workers
-                        ))
-                        .monospace()
-                        .color(p.text_secondary)
-                        .size(11.0),
-                    );
-                    ui.label(
-                        RichText::new(format!(
-                            "cache hits: {}  |  forced skips: {}  |  pass-2 MultiPV=2: {}",
-                            t.cache_hits, t.forced_skips, t.pass2_positions
-                        ))
-                        .monospace()
-                        .color(p.text_muted)
-                        .size(10.5),
-                    );
-                });
+            if props.pro_details {
+                if let Some(ref t) = review.summary.timing {
+                    ui.add_space(10.0);
+                    studio_card_elevated(p).show(ui, |ui| {
+                        section_kicker(ui, p, "REVIEW TELEMETRY");
+                        ui.label(
+                            RichText::new(format!(
+                                "{:.2}s  |  mode: {}  |  avg d{:.1}  |  workers: {}",
+                                t.elapsed_ms as f64 / 1000.0,
+                                t.mode,
+                                t.avg_depth,
+                                t.workers
+                            ))
+                            .monospace()
+                            .color(p.text_secondary)
+                            .size(11.5),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "cache hits: {}  |  forced skips: {}  |  pass-2 MultiPV=2: {}",
+                                t.cache_hits, t.forced_skips, t.pass2_positions
+                            ))
+                            .monospace()
+                            .color(p.text_muted)
+                            .size(11.0),
+                        );
+                    });
+                }
             }
-        }
-    });
+        });
 }
 
 #[allow(clippy::too_many_arguments)]
 fn render_player_matchup_card(
     ui: &mut Ui,
-    width: f32,
     p: crate::ui::theme::Palette,
     is_white: bool,
     name: &str,
@@ -1079,21 +1150,15 @@ fn render_player_matchup_card(
     est_elo: Option<i32>,
     pro_details: bool,
 ) {
-    let bg = if p.is_light {
-        p.bg_elevated
-    } else {
-        egui::Color32::from_rgb(0x13, 0x16, 0x1C)
-    };
+    let bg = p.bg_surface;
     egui::Frame::new()
         .fill(bg)
-        .stroke(egui::Stroke::new(1.0, p.border_subtle))
-        .corner_radius(egui::CornerRadius::same(8))
-        .inner_margin(egui::Margin::symmetric(10, 8))
+        .stroke(egui::Stroke::NONE)
+        .corner_radius(egui::CornerRadius::same(10))
+        .inner_margin(egui::Margin::symmetric(12, 10))
         .show(ui, |ui| {
-            ui.set_width((width - 20.0).max(90.0));
             ui.horizontal(|ui| {
-                // Circular piece/player badge
-                let (cr, _) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
+                let (cr, _) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::hover());
                 let badge_fill = if is_white {
                     egui::Color32::from_rgb(0xEB, 0xEF, 0xF5)
                 } else {
@@ -1104,33 +1169,31 @@ fn render_player_matchup_card(
                 } else {
                     egui::Color32::from_rgb(0xEB, 0xEF, 0xF5)
                 };
-                ui.painter().circle_filled(cr.center(), 12.0, badge_fill);
-                ui.painter()
-                    .circle_stroke(cr.center(), 12.0, egui::Stroke::new(1.0, p.border));
+                ui.painter().circle_filled(cr.center(), 13.0, badge_fill);
                 ui.painter().text(
                     cr.center(),
                     egui::Align2::CENTER_CENTER,
                     if is_white { "W" } else { "B" },
-                    egui::FontId::monospace(10.5),
+                    egui::FontId::monospace(11.0),
                     badge_fg,
                 );
 
-                ui.add_space(4.0);
+                ui.add_space(6.0);
                 ui.vertical(|ui| {
-                    let side_lbl = if is_white { "White:" } else { "Black:" };
-                    ui.label(RichText::new(side_lbl).color(p.text_muted).size(10.0));
+                    let side_lbl = if is_white { "White" } else { "Black" };
+                    ui.label(RichText::new(side_lbl).color(p.text_muted).size(11.0));
                     ui.label(
-                        RichText::new(format!("{} ({:.1}%)", name, accuracy))
+                        RichText::new(format!("{}  {:.1}%", name, accuracy))
                             .color(p.text_primary)
                             .strong()
-                            .size(12.0),
+                            .size(13.0),
                     );
                     if pro_details {
                         let sub = match est_elo {
                             Some(e) => format!("ACPL {:.1}  |  ~{}", acpl, e),
                             None => format!("ACPL {:.1}", acpl),
                         };
-                        ui.label(RichText::new(sub).monospace().color(p.text_muted).size(9.5));
+                        ui.label(RichText::new(sub).monospace().color(p.text_muted).size(10.5));
                     }
                 });
             });
@@ -1147,63 +1210,78 @@ fn render_grade_stat_pill(
     total: usize,
     wc: usize,
     bc: usize,
+    selected: bool,
     pro_details: bool,
-) {
-    let tint = if total > 0 {
-        egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 26)
-    } else if p.is_light {
-        p.bg_elevated
+) -> bool {
+    let w = ui.available_width().max(80.0);
+    let h = 36.0;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click());
+    if resp.hovered() && total > 0 {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
+    let bg = if selected {
+        egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 54)
+    } else if resp.hovered() && total > 0 {
+        egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 36)
+    } else if total > 0 {
+        egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 20)
     } else {
-        egui::Color32::from_rgb(0x13, 0x16, 0x1C)
+        p.bg_surface
     };
-    let border_col = if total > 0 {
-        egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 120)
+
+    let painter = ui.painter();
+    painter.rect_filled(rect, egui::CornerRadius::same(8), bg);
+
+    // Circular grade glyph on left
+    let icon_c = egui::pos2(rect.left() + 18.0, rect.center().y);
+    painter.circle_filled(
+        icon_c,
+        9.0,
+        if total > 0 { color } else { p.bg_elevated },
+    );
+    painter.text(
+        icon_c,
+        egui::Align2::CENTER_CENTER,
+        glyph,
+        egui::FontId::monospace(9.0),
+        if total > 0 {
+            egui::Color32::from_rgb(0x05, 0x06, 0x08)
+        } else {
+            p.text_muted
+        },
+    );
+
+    // Grade label
+    painter.text(
+        egui::pos2(rect.left() + 34.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        format!("{} {}", label, glyph),
+        egui::FontId::proportional(13.0),
+        if total > 0 { color } else { p.text_muted },
+    );
+
+    // Right-aligned count
+    let count_str = if pro_details && total > 0 {
+        format!("{}/{}", wc, bc)
     } else {
-        p.border_subtle
+        total.to_string()
     };
-    let resp = egui::Frame::new()
-        .fill(tint)
-        .stroke(egui::Stroke::new(1.0, border_col))
-        .corner_radius(egui::CornerRadius::same(7))
-        .inner_margin(egui::Margin::symmetric(8, 6))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                // Circular glyph icon
-                let (ir, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-                ui.painter().circle_filled(ir.center(), 7.5, color);
-                ui.painter().text(
-                    ir.center(),
-                    egui::Align2::CENTER_CENTER,
-                    glyph,
-                    egui::FontId::monospace(8.0),
-                    egui::Color32::from_rgb(0x0B, 0x0E, 0x14),
-                );
-                let text_col = if total > 0 { color } else { p.text_secondary };
-                ui.label(
-                    RichText::new(format!("{} {}", label, glyph))
-                        .color(text_col)
-                        .strong()
-                        .size(11.0),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let count_str = if pro_details && total > 0 {
-                        format!("{}/{}", wc, bc)
-                    } else {
-                        total.to_string()
-                    };
-                    ui.label(
-                        RichText::new(count_str)
-                            .monospace()
-                            .color(if total > 0 { p.text_primary } else { p.text_muted })
-                            .strong()
-                            .size(11.5),
-                    );
-                });
-            });
-        })
-        .response;
-    resp.on_hover_text(format!("{}: {} White / {} Black", label, wc, bc));
+    painter.text(
+        egui::pos2(rect.right() - 12.0, rect.center().y),
+        egui::Align2::RIGHT_CENTER,
+        count_str,
+        egui::FontId::monospace(13.5),
+        if total > 0 { p.text_primary } else { p.text_muted },
+    );
+
+    let tip = if total > 0 {
+        format!("Click to show all {} {} moves ({} White / {} Black)", total, label, wc, bc)
+    } else {
+        format!("No {} moves in this match", label)
+    };
+    resp.clone().on_hover_text(tip);
+    resp.clicked() && total > 0
 }
 
 fn render_deep_tab(

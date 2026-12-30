@@ -45,8 +45,8 @@ use crate::ui::review_panel::{
     render_review_panel, AnalysisTab, ReviewPanelProps, ReviewPanelState,
 };
 use crate::ui::theme::{
-    apply_theme, display_text, install_fonts, palette, UiTheme, ACCENT_RED, BG_BASE, BG_ELEVATED,
-    BG_SURFACE, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY,
+    apply_theme, display_text, install_fonts, palette, UiTheme, BG_BASE, BG_SURFACE,
+    BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -1277,7 +1277,7 @@ impl TotoFishApp {
             .exact_size(52.0)
             .frame(
                 egui::Frame::new()
-                    .fill(p.bg_surface)
+                    .fill(p.bg_base)
                     .stroke(egui::Stroke::new(1.0, p.border_subtle))
                     .inner_margin(egui::Margin::symmetric(16, 8)),
             )
@@ -1473,17 +1473,12 @@ impl TotoFishApp {
 
     fn render_analyze_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let p = palette(ctx);
-        let sub_bg = if p.is_light {
-            p.bg_base
-        } else {
-            egui::Color32::from_rgb(0x06, 0x07, 0x0A)
-        };
         egui::Panel::top("analyze_subheader")
             .exact_size(36.0)
             .frame(
                 egui::Frame::new()
-                    .fill(sub_bg)
-                    .stroke(egui::Stroke::new(1.0, p.border_subtle))
+                    .fill(p.bg_base)
+                    .stroke(egui::Stroke::NONE)
                     .inner_margin(egui::Margin::symmetric(16, 6)),
             )
             .show(ui, |ui| {
@@ -1511,13 +1506,13 @@ impl TotoFishApp {
         if !self.sidebar_collapsed {
             egui::Panel::left("library_sidebar")
                 .resizable(true)
-                .default_size(255.0)
+                .default_size(240.0)
                 .min_size(190.0)
-                .max_size(360.0)
+                .max_size(340.0)
                 .frame(
                     egui::Frame::new()
-                        .fill(p.bg_surface)
-                        .stroke(egui::Stroke::new(1.0, p.border_subtle))
+                        .fill(p.bg_base)
+                        .stroke(egui::Stroke::NONE)
                         .inner_margin(egui::Margin::same(10)),
                 )
                 .show(ui, |ui| {
@@ -1553,7 +1548,7 @@ impl TotoFishApp {
                             }
                         }
                     });
-                    ui.separator();
+                    ui.add_space(6.0);
 
                     let mut open_id: Option<i64> = None;
                     let mut delete_id: Option<i64> = None;
@@ -1561,7 +1556,7 @@ impl TotoFishApp {
                         if self.games.is_empty() {
                             ui.label(
                                 egui::RichText::new("No games yet. Click Import to sync or load a PGN.")
-                                    .color(TEXT_MUTED)
+                                    .color(p.text_muted)
                                     .size(11.5),
                             );
                         }
@@ -1570,15 +1565,12 @@ impl TotoFishApp {
                             let active = selected_id == Some(g.id);
                             egui::Frame::new()
                                 .fill(if active {
-                                    BG_ELEVATED
+                                    p.bg_elevated
                                 } else {
                                     egui::Color32::TRANSPARENT
                                 })
-                                .stroke(egui::Stroke::new(
-                                    1.0,
-                                    if active { ACCENT_RED } else { BORDER_SUBTLE },
-                                ))
-                                .corner_radius(egui::CornerRadius::same(6))
+                                .stroke(egui::Stroke::NONE)
+                                .corner_radius(egui::CornerRadius::same(8))
                                 .inner_margin(egui::Margin::symmetric(8, 6))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
@@ -1694,19 +1686,20 @@ impl TotoFishApp {
             .unwrap_or_else(|| "Black".to_string());
 
         let avail_after_left = ui.available_size();
-        let target_board_w = (avail_after_left.y - 124.0).clamp(360.0, 1200.0) + 64.0;
-        let right_default = (avail_after_left.x - target_board_w).clamp(380.0, 860.0);
+        let target_board_w = (avail_after_left.y - 110.0).clamp(420.0, 1200.0) + 72.0;
+        let right_default = (avail_after_left.x - target_board_w).clamp(380.0, 520.0);
+        let right_max = (avail_after_left.x - 480.0).clamp(420.0, 660.0);
 
-        egui::Panel::right("analysis_panel_v2")
+        egui::Panel::right("analysis_panel_v3")
             .resizable(true)
             .default_size(right_default)
             .min_size(340.0)
-            .max_size(960.0)
+            .max_size(right_max)
             .frame(
                 egui::Frame::new()
-                    .fill(p.bg_surface)
-                    .stroke(egui::Stroke::new(1.0, p.border_subtle))
-                    .inner_margin(egui::Margin::same(14)),
+                    .fill(p.bg_base)
+                    .stroke(egui::Stroke::NONE)
+                    .inner_margin(egui::Margin::symmetric(16, 12)),
             )
             .show(ui, |ui| {
                 let props = ReviewPanelProps {
