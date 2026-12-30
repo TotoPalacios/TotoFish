@@ -67,4 +67,45 @@ jobs:
         env:
           RUSTFLAGS: "-D warnings"
         run: cargo build --release --manifest-path desktop/Cargo.toml
+      - name: Stage release binary (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Copy-Item desktop/target/release/totofish-desktop.exe TotoFish.exe
+      - name: Stage release binary (Linux)
+        if: runner.os == 'Linux'
+        run: cp desktop/target/release/totofish-desktop TotoFish-linux-x64
+      - name: Upload desktop binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ runner.os }}
+          path: |
+            TotoFish.exe
+            TotoFish-linux-x64
+          if-no-files-found: error
 
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [desktop]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Publish desktop binaries to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v0.3.0"
+          chmod +x artifacts/TotoFish-linux-x64
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" artifacts/TotoFish.exe artifacts/TotoFish-linux-x64 --clobber
+          else
+            gh release create "$TAG" artifacts/TotoFish.exe artifacts/TotoFish-linux-x64 \
+              --title "TotoFish $TAG" \
+              --notes "Native Rust desktop app (zero WebView). On Windows, download TotoFish.exe and double-click to launch; install Stockfish inside Settings." \
+              --latest
+          fi

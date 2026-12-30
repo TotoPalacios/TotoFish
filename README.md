@@ -296,7 +296,7 @@ The desktop app also includes the built-in **Academy** tab with five local train
 - **Endgame Lab:** Eighteen drills across six categories (king and pawn, rook endgames, minor pieces, opposite-colored bishops, queen vs pawn, and fortresses) played live against local Stockfish over UCI.
 - **Tactics & Calculation Trainer:** Twenty-four Stockfish-verified multi-ply puzzles across six motifs with a rated Standard mode and repeatable Timed Drill runs.
 
-Build and run from the repository root:
+Build and run from the repository root (or download the prebuilt `TotoFish.exe` from [GitHub Releases](https://github.com/TotoPalacios/TotoFish/releases/latest) and double-click to open):
 
 ```bash
 cargo build --release --manifest-path desktop/Cargo.toml
