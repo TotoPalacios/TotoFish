@@ -434,7 +434,7 @@ All persistent data lives inside `<data_dir>/totofish.db` unless you export PGNs
 
 ## Legal & License
 
-TotoFish is licensed under **GPL-3.0-or-later**. See [LICENSE](LICENSE) for the full text and [NOTICE](NOTICE) for copyright details.
+TotoFish is licensed under **GPL-3.0-or-later**. See [LICENSE](LICENSE) for the full text and [LICENSE-TotoFish](LICENSE-TotoFish) for copyright details.
 
 - **Stockfish** is called as a separate native process over UCI and is licensed under GPLv3. Source code: <https://github.com/official-stockfish/Stockfish>
 - **python-chess** and **chessground** are licensed under GPL-3.0-or-later.

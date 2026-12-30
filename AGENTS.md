@@ -18,3 +18,8 @@ Release checklist:
 - Keep SQLite schema updates additive and backward-compatible whenever possible; bump `X` only for breaking migrations.
 - Never use em dashes or en dashes in code comments, UI copy, docs, or commit messages; use standard ASCII hyphens (`-`).
 - Do not add third-party platform names, credits, attributions, citations, or external links in `desktop/src/academy/`, `desktop/src/ui/academy/`, or `desktop/tests/academy_tests.rs`.
+
+## Git Workflow
+- Always commit and push changes to `main` when done unless the user explicitly tells you not to commit or push.
+- Use lowercase commit messages.
+
