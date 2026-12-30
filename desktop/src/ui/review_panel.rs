@@ -15,8 +15,9 @@ use crate::models::{
 use crate::ui::charts::render_eval_chart;
 use crate::ui::explorer_panel::{ExplorerAction, ExplorerWidgetState};
 use crate::ui::theme::{
-    badge_chip, grade_meta, primary_button, subtle_card_frame, ACCENT_RED, GRADE_ORDER, GREEN,
-    INFO_BLUE, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    badge_chip, display_text, grade_meta, palette, primary_button, section_kicker,
+    studio_card_elevated, subtle_card_frame, ACCENT_RED, GRADE_ORDER, GREEN, INFO_BLUE,
+    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +77,7 @@ pub struct ReviewPanelProps<'a> {
     pub deep_error: Option<&'a str>,
     pub llm_enabled: bool,
     pub narrating_ply: Option<usize>,
+    pub pro_details: bool,
 }
 
 #[derive(Default)]
@@ -107,6 +109,7 @@ pub fn render_review_panel(
 ) -> ReviewPanelActions {
     let mut actions = ReviewPanelActions::default();
     st.hovered_arrow_uci = None;
+    let p = palette(ctx);
 
     // drain tablebase async responses
     while let Ok((fen, resp)) = st.tb_rx.try_recv() {
@@ -117,17 +120,44 @@ pub fn render_review_panel(
 
     ui.horizontal(|ui| {
         for (tab, label) in [
-            (AnalysisTab::Review, "Move Review"),
-            (AnalysisTab::Summary, "Summary"),
+            (AnalysisTab::Review, "Move Coach"),
+            (AnalysisTab::Summary, "Report"),
             (AnalysisTab::Explorer, "Explorer"),
-            (AnalysisTab::Deep, "Deep Dive"),
+            (
+                AnalysisTab::Deep,
+                if props.pro_details {
+                    "Deep Dive"
+                } else {
+                    "Best Lines"
+                },
+            ),
         ] {
-            if ui.selectable_label(st.active_tab == tab, label).clicked() {
+            let active = st.active_tab == tab;
+            let btn = egui::Button::new(
+                RichText::new(label)
+                    .color(if active { p.text_primary } else { p.text_secondary })
+                    .strong()
+                    .size(12.0),
+            )
+            .fill(if active {
+                p.accent_soft
+            } else {
+                egui::Color32::TRANSPARENT
+            })
+            .stroke(if active {
+                egui::Stroke::new(1.0, p.accent)
+            } else {
+                egui::Stroke::NONE
+            })
+            .corner_radius(egui::CornerRadius::same(7));
+            if ui.add(btn).clicked() {
                 st.active_tab = tab;
             }
         }
     });
+    ui.add_space(4.0);
     ui.separator();
+    ui.add_space(4.0);
 
     match st.active_tab {
         AnalysisTab::Review => render_review_tab(ui, st, props, &mut actions),
@@ -257,53 +287,87 @@ fn render_review_tab(
         ui.add_space(4.0);
 
         // active move grade card
+        let p = palette(ui.ctx());
         if props.current_ply > 0 {
             if let Some(mv) = review.moves.get(props.current_ply - 1) {
                 render_move_card(ui, st, mv, props, actions);
-                ui.add_space(6.0);
+                ui.add_space(8.0);
             }
         } else {
-            subtle_card_frame().show(ui, |ui| {
+            studio_card_elevated(p).show(ui, |ui| {
                 let op = review
                     .opening_name
                     .as_deref()
                     .filter(|s| !s.is_empty())
                     .unwrap_or("Starting position");
-                ui.label(RichText::new(op).color(TEXT_PRIMARY).strong());
-                ui.label(
-                    RichText::new(format!(
-                        "W {:.1}% ({:.1} ACPL)  |  B {:.1}% ({:.1} ACPL)",
+                section_kicker(ui, p, "OPENING");
+                ui.label(display_text(op, 16.0).color(p.text_primary).strong());
+                ui.add_space(4.0);
+                let line = if props.pro_details {
+                    format!(
+                        "White {:.1}% ({:.1} ACPL)  |  Black {:.1}% ({:.1} ACPL)",
                         review.white_accuracy,
                         review.white_acpl,
                         review.black_accuracy,
                         review.black_acpl
-                    ))
-                    .monospace()
-                    .color(TEXT_SECONDARY)
-                    .size(11.0),
-                );
+                    )
+                } else {
+                    format!(
+                        "White {:.1}% accuracy  |  Black {:.1}% accuracy",
+                        review.white_accuracy, review.black_accuracy
+                    )
+                };
+                ui.label(RichText::new(line).color(p.text_secondary).size(12.0));
             });
-            ui.add_space(6.0);
+            ui.add_space(8.0);
         }
 
         // scrollable move table (two columns per move number)
         render_move_table_reviewed(ui, &review.moves, props.current_ply, actions);
     } else if !props.base_moves.is_empty() {
-        subtle_card_frame().show(ui, |ui| {
+        let p = palette(ui.ctx());
+        studio_card_elevated(p).show(ui, |ui| {
             ui.label(
-                RichText::new("Unreviewed game. Run Review Game to score every move with native Stockfish.")
-                    .color(TEXT_SECONDARY)
-                    .size(11.5),
+                RichText::new("This game has not been reviewed yet. Click Review Game to analyze every move.")
+                    .color(p.text_secondary)
+                    .size(12.0),
             );
         });
         ui.add_space(6.0);
         render_move_table_base(ui, props.base_moves, props.current_ply, actions);
     } else {
+        let p = palette(ui.ctx());
         ui.label(
             RichText::new("Import a game from Chess.com, Lichess, or PGN to begin reviewing.")
-                .color(TEXT_MUTED)
-                .size(12.0),
+                .color(p.text_muted)
+                .size(12.5),
         );
+    }
+}
+
+fn friendly_eval_label(cp: Option<i32>, mate: Option<i32>, pro_details: bool) -> String {
+    let raw = format_eval(cp, mate);
+    if pro_details {
+        return raw;
+    }
+    if let Some(m) = mate {
+        return if m > 0 {
+            format!("White mates in {}", m)
+        } else {
+            format!("Black mates in {}", m.abs())
+        };
+    }
+    let c = cp.unwrap_or(0);
+    if c.abs() <= 35 {
+        format!("Equal ({})", raw)
+    } else if c > 250 {
+        format!("White winning ({})", raw)
+    } else if c > 0 {
+        format!("White ahead ({})", raw)
+    } else if c < -250 {
+        format!("Black winning ({})", raw)
+    } else {
+        format!("Black ahead ({})", raw)
     }
 }
 
@@ -315,100 +379,148 @@ fn render_move_card(
     actions: &mut ReviewPanelActions,
 ) {
     let meta = grade_meta(&mv.classification);
-    subtle_card_frame().show(ui, |ui| {
-        ui.horizontal(|ui| {
-            let sep = if mv.color == "white" { "." } else { "..." };
-            ui.label(
-                RichText::new(format!("{}{} {}", mv.move_number, sep, mv.san))
-                    .monospace()
-                    .strong()
-                    .size(14.0),
-            );
-            badge_chip(ui, &format!("{} {}", meta.glyph, meta.label), meta.color, meta.bg);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    let p = palette(ui.ctx());
+
+    let frame_resp = studio_card_elevated(p)
+        .inner_margin(egui::Margin {
+            left: 16,
+            right: 14,
+            top: 12,
+            bottom: 12,
+        })
+        .show(ui, |ui| {
+            // Header: display move notation + grade pill + eval readout
+            ui.horizontal(|ui| {
+                let sep = if mv.color == "white" { "." } else { "..." };
                 ui.label(
-                    RichText::new(format_eval(mv.eval_after_cp, mv.mate_after))
-                        .monospace()
-                        .color(TEXT_PRIMARY)
-                        .size(12.0),
+                    display_text(format!("{}{} {}", mv.move_number, sep, mv.san), 18.0)
+                        .color(p.text_primary)
+                        .strong(),
                 );
-            });
-        });
-
-        ui.label(RichText::new(&mv.headline).color(TEXT_PRIMARY).strong().size(12.0));
-        if !mv.explanation.is_empty() {
-            ui.label(RichText::new(&mv.explanation).color(TEXT_SECONDARY).size(11.5));
-        }
-
-        if !mv.tactical_tags.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                for tag in &mv.tactical_tags {
-                    badge_chip(
-                        ui,
-                        &tag.replace('_', " "),
-                        INFO_BLUE,
-                        egui::Color32::from_rgba_unmultiplied(0x58, 0xA6, 0xFF, 28),
+                ui.add_space(4.0);
+                badge_chip(ui, &format!("{} {}", meta.glyph, meta.label), meta.color, meta.bg);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(friendly_eval_label(
+                            mv.eval_after_cp,
+                            mv.mate_after,
+                            props.pro_details,
+                        ))
+                        .monospace()
+                        .color(p.text_secondary)
+                        .size(11.5),
                     );
-                }
+                });
             });
-        }
 
-        if !mv.best_pv.is_empty() {
-            let san_pv = pv_to_san(&mv.fen_before, &mv.best_pv, 5);
-            if !san_pv.is_empty() {
+            ui.add_space(6.0);
+            ui.label(
+                display_text(&mv.headline, 14.0)
+                    .color(p.text_primary)
+                    .strong(),
+            );
+            if !mv.explanation.is_empty() {
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new(&mv.explanation)
+                        .color(p.text_secondary)
+                        .size(12.2),
+                );
+            }
+
+            if !mv.tactical_tags.is_empty() {
+                ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Best line:").color(TEXT_MUTED).size(11.0));
-                    for (idx, san) in san_pv.iter().enumerate() {
-                        let resp = ui.add(
-                            egui::Button::new(RichText::new(san).monospace().size(11.0)).small(),
+                    for tag in &mv.tactical_tags {
+                        badge_chip(
+                            ui,
+                            &tag.replace('_', " "),
+                            p.info_blue,
+                            egui::Color32::from_rgba_unmultiplied(0x58, 0xA6, 0xFF, 28),
                         );
-                        if resp.hovered() {
-                            if let Some(uci) = mv.best_pv.get(idx) {
-                                st.hovered_arrow_uci = Some(uci.clone());
-                            }
-                        }
-                        if resp.clicked() {
-                            let slice: Vec<String> = mv.best_pv.iter().take(idx + 1).cloned().collect();
-                            actions.explore_line = Some((mv.fen_before.clone(), slice));
-                        }
                     }
                 });
             }
-        }
 
-        ui.horizontal(|ui| {
-            if props.llm_enabled {
-                let busy = props.narrating_ply == Some(mv.ply);
-                let lbl = if busy { "Narrating..." } else { "Ask Coach LLM" };
-                if ui.add_enabled(!busy, egui::Button::new(lbl).small()).clicked() {
-                    actions.narrate_ply = Some(mv.ply);
+            if !mv.best_pv.is_empty() {
+                let san_pv = pv_to_san(&mv.fen_before, &mv.best_pv, 5);
+                if !san_pv.is_empty() {
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let line_lbl = if props.pro_details {
+                            "Best PV:"
+                        } else {
+                            "Stronger idea:"
+                        };
+                        ui.label(RichText::new(line_lbl).color(p.text_muted).size(11.0));
+                        for (idx, san) in san_pv.iter().enumerate() {
+                            let resp = ui.add(
+                                egui::Button::new(RichText::new(san).monospace().size(11.0)).small(),
+                            );
+                            if resp.hovered() {
+                                if let Some(uci) = mv.best_pv.get(idx) {
+                                    st.hovered_arrow_uci = Some(uci.clone());
+                                }
+                            }
+                            if resp.clicked() {
+                                let slice: Vec<String> =
+                                    mv.best_pv.iter().take(idx + 1).cloned().collect();
+                                actions.explore_line = Some((mv.fen_before.clone(), slice));
+                            }
+                        }
+                    });
                 }
             }
-            if ui.small_button("Spar from here").clicked() {
-                let col = if mv.color == "white" {
-                    shakmaty::Color::White
-                } else {
-                    shakmaty::Color::Black
-                };
-                actions.spar_here = Some((
-                    mv.fen_before.clone(),
-                    format!("Move {}{}", mv.move_number, if mv.color == "white" { "." } else { "..." }),
-                    col,
-                ));
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    RichText::new(format!(
-                        "d{} | -{:.1}% win",
-                        mv.analyzed_depth, mv.win_loss
-                    ))
-                    .monospace()
-                    .color(TEXT_MUTED)
-                    .size(10.5),
-                );
+
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if props.llm_enabled {
+                    let busy = props.narrating_ply == Some(mv.ply);
+                    let lbl = if busy { "Explaining..." } else { "Explain Deeper" };
+                    if ui.add_enabled(!busy, egui::Button::new(lbl).small()).clicked() {
+                        actions.narrate_ply = Some(mv.ply);
+                    }
+                }
+                if ui.small_button("Practice from here").clicked() {
+                    let col = if mv.color == "white" {
+                        shakmaty::Color::White
+                    } else {
+                        shakmaty::Color::Black
+                    };
+                    actions.spar_here = Some((
+                        mv.fen_before.clone(),
+                        format!(
+                            "Move {}{}",
+                            mv.move_number,
+                            if mv.color == "white" { "." } else { "..." }
+                        ),
+                        col,
+                    ));
+                }
+                if props.pro_details {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "d{} | -{:.1}% win",
+                                mv.analyzed_depth, mv.win_loss
+                            ))
+                            .monospace()
+                            .color(p.text_muted)
+                            .size(10.5),
+                        );
+                    });
+                }
             });
         });
-    });
+
+    // Editorial left grade accent stripe
+    let r = frame_resp.response.rect;
+    let stripe = egui::Rect::from_min_max(
+        egui::pos2(r.left() + 1.0, r.top() + 8.0),
+        egui::pos2(r.left() + 4.0, r.bottom() - 8.0),
+    );
+    ui.painter()
+        .rect_filled(stripe, egui::CornerRadius::same(2), meta.color);
 }
 
 fn render_move_table_reviewed(
@@ -538,75 +650,86 @@ fn render_summary_tab(
     props: &ReviewPanelProps<'_>,
     actions: &mut ReviewPanelActions,
 ) {
+    let p = palette(ui.ctx());
     let (Some(game), Some(review)) = (props.game, props.review) else {
-        ui.label(RichText::new("Run a game review to see the summary report.").color(TEXT_MUTED));
+        ui.label(RichText::new("Run a game review to see the full report.").color(p.text_muted));
         return;
     };
 
     egui::ScrollArea::vertical().id_salt("summary_scroll").show(ui, |ui| {
-        subtle_card_frame().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(&game.white_player).strong());
+        studio_card_elevated(p).show(ui, |ui| {
+            ui.columns(2, |cols| {
+                cols[0].vertical(|ui| {
+                    section_kicker(ui, p, "WHITE");
+                    ui.label(RichText::new(&game.white_player).color(p.text_primary).strong().size(13.0));
                     ui.label(
-                        RichText::new(format!("{:.1}%", review.white_accuracy))
-                            .monospace()
-                            .size(20.0)
-                            .color(GREEN),
+                        display_text(format!("{:.1}%", review.white_accuracy), 28.0)
+                            .color(p.green)
+                            .strong(),
                     );
-                    ui.label(
-                        RichText::new(format!("ACPL {:.1}", review.white_acpl))
-                            .monospace()
-                            .color(TEXT_MUTED)
-                            .size(11.0),
-                    );
-                    if let Some(ref elo) = review.summary.estimated_elo {
+                    if props.pro_details {
                         ui.label(
-                            RichText::new(format!("Est. Elo {}", elo.white))
-                                .color(TEXT_SECONDARY)
+                            RichText::new(format!("ACPL {:.1}", review.white_acpl))
+                                .monospace()
+                                .color(p.text_muted)
                                 .size(11.0),
                         );
                     }
-                });
-                ui.add_space(28.0);
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(&game.black_player).strong());
-                    ui.label(
-                        RichText::new(format!("{:.1}%", review.black_accuracy))
-                            .monospace()
-                            .size(20.0)
-                            .color(INFO_BLUE),
-                    );
-                    ui.label(
-                        RichText::new(format!("ACPL {:.1}", review.black_acpl))
-                            .monospace()
-                            .color(TEXT_MUTED)
-                            .size(11.0),
-                    );
                     if let Some(ref elo) = review.summary.estimated_elo {
                         ui.label(
-                            RichText::new(format!("Est. Elo {}", elo.black))
-                                .color(TEXT_SECONDARY)
+                            RichText::new(format!("Played like ~{}", elo.white))
+                                .color(p.text_secondary)
+                                .size(11.5),
+                        );
+                    }
+                });
+
+                cols[1].vertical(|ui| {
+                    section_kicker(ui, p, "BLACK");
+                    ui.label(RichText::new(&game.black_player).color(p.text_primary).strong().size(13.0));
+                    ui.label(
+                        display_text(format!("{:.1}%", review.black_accuracy), 28.0)
+                            .color(p.info_blue)
+                            .strong(),
+                    );
+                    if props.pro_details {
+                        ui.label(
+                            RichText::new(format!("ACPL {:.1}", review.black_acpl))
+                                .monospace()
+                                .color(p.text_muted)
                                 .size(11.0),
+                        );
+                    }
+                    if let Some(ref elo) = review.summary.estimated_elo {
+                        ui.label(
+                            RichText::new(format!("Played like ~{}", elo.black))
+                                .color(p.text_secondary)
+                                .size(11.5),
                         );
                     }
                 });
             });
             if let (Some(eco), Some(op)) = (&review.eco, &review.opening_name) {
                 if !op.is_empty() {
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(format!("{} - {}", eco, op)).color(TEXT_SECONDARY).size(11.5));
+                    ui.add_space(6.0);
+                    let op_lbl = if props.pro_details {
+                        format!("{} - {}", eco, op)
+                    } else {
+                        op.clone()
+                    };
+                    ui.label(RichText::new(op_lbl).color(p.text_secondary).size(12.0));
                 }
             }
         });
 
-        ui.add_space(8.0);
+        ui.add_space(10.0);
         if let Some(ref pa) = review.summary.phase_accuracy {
-            ui.label(RichText::new("PHASE ACCURACY").color(TEXT_MUTED).size(10.5).strong());
+            section_kicker(ui, p, "PHASE ACCURACY");
+            ui.add_space(4.0);
             egui::Grid::new("phase_acc_grid").num_columns(3).spacing([20.0, 4.0]).show(ui, |ui| {
-                ui.label(RichText::new("Phase").color(TEXT_MUTED));
-                ui.label(RichText::new("White").color(TEXT_MUTED));
-                ui.label(RichText::new("Black").color(TEXT_MUTED));
+                ui.label(RichText::new("Phase").color(p.text_muted));
+                ui.label(RichText::new("White").color(p.text_muted));
+                ui.label(RichText::new("Black").color(p.text_muted));
                 ui.end_row();
                 for (name, wv, bv) in [
                     ("Opening", pa.white.opening, pa.black.opening),
@@ -625,10 +748,11 @@ fn render_summary_tab(
                     ui.end_row();
                 }
             });
-            ui.add_space(8.0);
+            ui.add_space(10.0);
         }
 
-        ui.label(RichText::new("MOVE BREAKDOWN").color(TEXT_MUTED).size(10.5).strong());
+        section_kicker(ui, p, "MOVE BREAKDOWN");
+        ui.add_space(4.0);
         egui::Grid::new("grade_break_grid").num_columns(3).spacing([18.0, 3.0]).show(ui, |ui| {
             for &cls in GRADE_ORDER {
                 let wc = review.summary.white.get(cls).copied().unwrap_or(0);
@@ -645,8 +769,9 @@ fn render_summary_tab(
         });
 
         if !review.summary.key_moments.is_empty() {
-            ui.add_space(8.0);
-            ui.label(RichText::new("KEY MOMENTS").color(TEXT_MUTED).size(10.5).strong());
+            ui.add_space(10.0);
+            section_kicker(ui, p, "KEY MOMENTS");
+            ui.add_space(4.0);
             for km in &review.summary.key_moments {
                 let meta = grade_meta(&km.classification);
                 let sep = if km.color == "white" { "." } else { "..." };

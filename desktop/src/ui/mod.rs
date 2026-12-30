@@ -5,6 +5,7 @@ pub mod charts;
 pub mod diagnostics_view;
 pub mod drills_view;
 pub mod explorer_panel;
+pub mod home_view;
 pub mod modals;
 pub mod pieces;
 pub mod repertoire_view;

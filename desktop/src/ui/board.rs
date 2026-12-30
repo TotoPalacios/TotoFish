@@ -13,8 +13,7 @@ use crate::chess_util::{
 use crate::config::BoardTheme;
 use crate::ui::pieces::PieceTextures;
 use crate::ui::theme::{
-    board_colors, grade_meta, ACCENT_RED, BG_ELEVATED, BG_SURFACE, BORDER, BORDER_SUBTLE, GREEN,
-    INFO_BLUE, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    board_colors, grade_meta, ACCENT_RED, BORDER, GREEN, INFO_BLUE, TEXT_PRIMARY,
 };
 
 #[derive(Debug, Clone)]
@@ -181,26 +180,27 @@ fn paint_arrow(painter: &egui::Painter, from: Pos2, to: Pos2, sq_size: f32, colo
 }
 
 fn render_eval_bar(ui: &mut Ui, height: f32, cp: Option<i32>, mate: Option<i32>, flipped: bool) {
+    let pal = crate::ui::theme::palette(ui.ctx());
     let width = 26.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
     let painter = ui.painter_at(rect);
     let white_pct = (eval_to_win_pct(cp, mate) / 100.0).clamp(0.02, 0.98) as f32;
     let white_leading = white_pct >= 0.5;
-    let dark_col = Color32::from_rgb(0x1E, 0x24, 0x2E);
-    let light_col = Color32::from_rgb(0xDC, 0xE3, 0xEA);
+    let dark_col = Color32::from_rgb(0x19, 0x1E, 0x26);
+    let light_col = Color32::from_rgb(0xEC, 0xEF, 0xF4);
 
-    painter.rect_filled(rect, CornerRadius::same(4), dark_col);
+    painter.rect_filled(rect, CornerRadius::same(5), dark_col);
     let wh = rect.height() * white_pct;
     let w_rect = if flipped {
         Rect::from_min_size(rect.min, Vec2::new(rect.width(), wh))
     } else {
         Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - wh), rect.max)
     };
-    painter.rect_filled(w_rect, CornerRadius::same(3), light_col);
+    painter.rect_filled(w_rect, CornerRadius::same(4), light_col);
     painter.rect_stroke(
         rect,
-        CornerRadius::same(4),
-        Stroke::new(1.0, BORDER_SUBTLE),
+        CornerRadius::same(5),
+        Stroke::new(1.0, pal.border),
         StrokeKind::Inside,
     );
 
@@ -226,24 +226,45 @@ fn render_eval_bar(ui: &mut Ui, height: f32, cp: Option<i32>, mate: Option<i32>,
 }
 
 fn render_player_strip(ui: &mut Ui, width: f32, p: &PlayerStrip<'_>, mat_lead: i32) {
+    let pal = crate::ui::theme::palette(ui.ctx());
     ui.allocate_ui_with_layout(
-        Vec2::new(width, 28.0),
+        Vec2::new(width, 30.0),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
             let swatch_color = if p.color == Color::White {
-                Color32::from_rgb(0xEB, 0xEF, 0xF4)
+                Color32::from_rgb(0xF3, 0xF5, 0xF8)
             } else {
-                Color32::from_rgb(0x28, 0x2F, 0x38)
+                Color32::from_rgb(0x20, 0x26, 0x30)
             };
-            let (sr, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-            ui.painter()
-                .rect(sr, CornerRadius::same(2), swatch_color, Stroke::new(1.0, BORDER), StrokeKind::Inside);
-            ui.label(egui::RichText::new(p.name).color(TEXT_PRIMARY).strong().size(12.5));
+            let (sr, _) = ui.allocate_exact_size(Vec2::splat(11.0), Sense::hover());
+            ui.painter().rect(
+                sr,
+                CornerRadius::same(3),
+                swatch_color,
+                Stroke::new(1.0, pal.border),
+                StrokeKind::Inside,
+            );
+            ui.label(
+                egui::RichText::new(p.name)
+                    .color(pal.text_primary)
+                    .strong()
+                    .size(13.0),
+            );
             if let Some(elo) = p.elo {
-                ui.label(egui::RichText::new(elo.to_string()).color(TEXT_MUTED).monospace().size(11.5));
+                ui.label(
+                    egui::RichText::new(elo.to_string())
+                        .color(pal.text_muted)
+                        .monospace()
+                        .size(11.5),
+                );
             }
             if mat_lead > 0 {
-                ui.label(egui::RichText::new(format!("+{}", mat_lead)).color(TEXT_SECONDARY).monospace().size(11.5));
+                ui.label(
+                    egui::RichText::new(format!("+{}", mat_lead))
+                        .color(pal.text_secondary)
+                        .monospace()
+                        .size(11.5),
+                );
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(clk) = p.clock {
@@ -251,22 +272,18 @@ fn render_player_strip(ui: &mut Ui, width: f32, p: &PlayerStrip<'_>, mat_lead: i
                     if !text.is_empty() {
                         let low = clk < 30.0;
                         egui::Frame::new()
-                            .fill(if low {
-                                Color32::from_rgba_unmultiplied(0xE2, 0x21, 0x1C, 48)
-                            } else {
-                                BG_ELEVATED
-                            })
+                            .fill(if low { pal.accent_soft } else { pal.bg_elevated })
                             .stroke(Stroke::new(
                                 1.0,
-                                if low { ACCENT_RED } else { BORDER_SUBTLE },
+                                if low { pal.accent } else { pal.border_subtle },
                             ))
-                            .corner_radius(CornerRadius::same(4))
-                            .inner_margin(egui::Margin::symmetric(7, 2))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(egui::Margin::symmetric(8, 3))
                             .show(ui, |ui| {
                                 ui.label(
                                     egui::RichText::new(text)
                                         .monospace()
-                                        .color(if low { ACCENT_RED } else { TEXT_PRIMARY })
+                                        .color(if low { pal.accent } else { pal.text_primary })
                                         .size(12.0),
                                 );
                             });
@@ -274,15 +291,15 @@ fn render_player_strip(ui: &mut Ui, width: f32, p: &PlayerStrip<'_>, mat_lead: i
                 }
                 if let Some(acc) = p.accuracy {
                     egui::Frame::new()
-                        .fill(BG_SURFACE)
-                        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-                        .corner_radius(CornerRadius::same(4))
-                        .inner_margin(egui::Margin::symmetric(6, 2))
+                        .fill(pal.bg_surface)
+                        .stroke(Stroke::new(1.0, pal.border_subtle))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(egui::Margin::symmetric(7, 3))
                         .show(ui, |ui| {
                             ui.label(
                                 egui::RichText::new(format!("{:.1}%", acc))
                                     .monospace()
-                                    .color(TEXT_SECONDARY)
+                                    .color(pal.text_secondary)
                                     .size(11.0),
                             );
                         });
@@ -314,13 +331,14 @@ pub fn render_board_stage(
     let (w_lead, b_lead) = material_diff(props.fen);
     let eval_w = if props.show_eval_bar { 32.0 } else { 0.0 };
     let avail = ui.available_size();
-    let board_size = (avail.x - eval_w - 8.0)
-        .min(avail.y - 96.0)
+    let board_size = (avail.x - eval_w - 16.0)
+        .min(avail.y - 104.0)
         .min(props.max_board_size)
         .max(240.0);
     let total_w = board_size + eval_w;
     let sq_size = board_size / 8.0;
     let colors = board_colors(props.theme);
+    let pal = crate::ui::theme::palette(ui.ctx());
     let side_pad = ((avail.x - total_w) * 0.5).max(0.0);
 
     let (top_p, top_mat, bot_p, bot_mat) = if props.orientation == Color::White {
@@ -343,7 +361,7 @@ pub fn render_board_stage(
 
         let mut board_rect = Rect::NOTHING;
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.spacing_mut().item_spacing.x = 8.0;
             if props.show_eval_bar {
                 render_eval_bar(
                     ui,
@@ -358,6 +376,15 @@ pub fn render_board_stage(
                 Sense::click_and_drag(),
             );
             board_rect = rect;
+            // Subtle gallery matte frame around the board
+            let matte_rect = rect.expand(4.0);
+            ui.painter().rect_filled(matte_rect, CornerRadius::same(6), pal.bg_surface);
+            ui.painter().rect_stroke(
+                matte_rect,
+                CornerRadius::same(6),
+                Stroke::new(1.0, pal.border),
+                StrokeKind::Outside,
+            );
             let painter = ui.painter_at(rect);
 
             // pointer interaction for click-to-move, drag-and-drop, and right-click arrows

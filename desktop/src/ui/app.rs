@@ -34,6 +34,7 @@ use crate::ui::board::{
 };
 use crate::ui::diagnostics_view::{render_diagnostics_view, DiagnosticsViewState};
 use crate::ui::drills_view::{render_drills_view, DrillsSubTab, DrillsViewState, SparringSeed};
+use crate::ui::home_view::{render_home_view, HomeViewProps, HomeViewState};
 use crate::ui::modals::{
     render_import_modal, render_settings_modal, ImportAction, ImportModalState, SettingsAction,
     SettingsModalState,
@@ -44,13 +45,14 @@ use crate::ui::review_panel::{
     render_review_panel, AnalysisTab, ReviewPanelProps, ReviewPanelState,
 };
 use crate::ui::theme::{
-    apply_dark_theme, ACCENT_RED, BG_BASE, BG_ELEVATED, BG_SURFACE, BORDER, BORDER_SUBTLE, GREEN,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    apply_theme, display_text, install_fonts, palette, UiTheme, ACCENT_RED, BG_BASE, BG_ELEVATED,
+    BG_SURFACE, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 enum AppView {
     #[default]
+    Home,
     Analyze,
     Academy,
     Repertoire,
@@ -60,19 +62,33 @@ enum AppView {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PersistedUiState {
+    #[serde(default)]
     active_view: AppView,
+    #[serde(default)]
     sidebar_collapsed: bool,
+    #[serde(default)]
     orientation_black: bool,
+    #[serde(default = "default_true")]
     deep_auto_follow: bool,
+    #[serde(default)]
+    ui_theme: UiTheme,
+    #[serde(default)]
+    pro_details: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for PersistedUiState {
     fn default() -> Self {
         Self {
-            active_view: AppView::Analyze,
+            active_view: AppView::Home,
             sidebar_collapsed: false,
             orientation_black: false,
             deep_auto_follow: true,
+            ui_theme: UiTheme::Dark,
+            pro_details: false,
         }
     }
 }
@@ -135,6 +151,8 @@ struct VariationState {
 
 const LOGO_TOPBAR_DARK_PNG: &[u8] = include_bytes!("../../assets/icons/logo_topbar_dark.png");
 const LOGO_TOPBAR_LIGHT_PNG: &[u8] = include_bytes!("../../assets/icons/logo_topbar_light.png");
+const LOGO_HERO_DARK_PNG: &[u8] = include_bytes!("../../assets/icons/logo_dark_mode.png");
+const LOGO_HERO_LIGHT_PNG: &[u8] = include_bytes!("../../assets/icons/logo_light_mode.png");
 
 fn load_png_texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> egui::TextureHandle {
     let img = match eframe::icon_data::from_png_bytes(bytes) {
@@ -157,6 +175,10 @@ pub struct TotoFishApp {
     pieces: PieceTextures,
     logo_dark: egui::TextureHandle,
     logo_light: egui::TextureHandle,
+    logo_hero_dark: egui::TextureHandle,
+    logo_hero_light: egui::TextureHandle,
+    ui_theme: UiTheme,
+    pro_details: bool,
 
     tx: Sender<AppEvent>,
     rx: Receiver<AppEvent>,
@@ -204,6 +226,7 @@ pub struct TotoFishApp {
     batch_status: BatchReviewStatus,
     batch_cancel: Option<Arc<AtomicBool>>,
 
+    home_state: HomeViewState,
     review_panel: ReviewPanelState,
     academy_state: AcademyViewState,
     repertoire_state: RepertoireViewState,
@@ -215,7 +238,13 @@ pub struct TotoFishApp {
 
 impl TotoFishApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        apply_dark_theme(&cc.egui_ctx);
+        install_fonts(&cc.egui_ctx);
+        let persisted: PersistedUiState = cc
+            .storage
+            .and_then(|s| eframe::get_value(s, eframe::APP_KEY))
+            .unwrap_or_default();
+        apply_theme(&cc.egui_ctx, persisted.ui_theme);
+
         let paths = AppPaths::default_paths();
         let _ = paths.ensure_dirs();
         let store = Arc::new(Store::open(&paths.db_path).expect("failed to open sqlite store"));
@@ -226,14 +255,14 @@ impl TotoFishApp {
         let pieces = PieceTextures::load(&cc.egui_ctx);
         let logo_dark = load_png_texture(&cc.egui_ctx, "totofish_logo_dark", LOGO_TOPBAR_DARK_PNG);
         let logo_light = load_png_texture(&cc.egui_ctx, "totofish_logo_light", LOGO_TOPBAR_LIGHT_PNG);
-
-        let persisted: PersistedUiState = cc
-            .storage
-            .and_then(|s| eframe::get_value(s, eframe::APP_KEY))
-            .unwrap_or_default();
+        let logo_hero_dark = load_png_texture(&cc.egui_ctx, "totofish_hero_dark", LOGO_HERO_DARK_PNG);
+        let logo_hero_light = load_png_texture(&cc.egui_ctx, "totofish_hero_light", LOGO_HERO_LIGHT_PNG);
 
         let (tx, rx) = unbounded();
         let games = store.list_games(None, None, 300).unwrap_or_default();
+
+        let mut home_state = HomeViewState::default();
+        home_state.refresh(&store);
 
         let mut app = Self {
             review_mode: settings.review_mode,
@@ -252,6 +281,10 @@ impl TotoFishApp {
             pieces,
             logo_dark,
             logo_light,
+            logo_hero_dark,
+            logo_hero_light,
+            ui_theme: persisted.ui_theme,
+            pro_details: persisted.pro_details,
             tx,
             rx,
             active_view: persisted.active_view,
@@ -291,6 +324,7 @@ impl TotoFishApp {
             narrating_ply: None,
             batch_status: BatchReviewStatus::default(),
             batch_cancel: None,
+            home_state,
             review_panel: ReviewPanelState::default(),
             academy_state: AcademyViewState::default(),
             repertoire_state: RepertoireViewState::default(),
@@ -299,9 +333,11 @@ impl TotoFishApp {
 
         app.refresh_engine_status_async(&cc.egui_ctx);
         app.refresh_diagnostics();
+        let start_view = app.active_view;
         if let Some(first_id) = app.games.first().map(|g| g.id) {
             app.open_game(first_id, 0);
         }
+        app.active_view = start_view;
         app
     }
 
@@ -1236,47 +1272,84 @@ impl TotoFishApp {
     }
 
     fn render_topbar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let p = palette(ctx);
         egui::Panel::top("topbar")
-            .exact_size(46.0)
+            .exact_size(52.0)
             .frame(
                 egui::Frame::new()
-                    .fill(BG_SURFACE)
-                    .stroke(egui::Stroke::new(1.0, BORDER_SUBTLE))
-                    .inner_margin(egui::Margin::symmetric(14, 6)),
+                    .fill(p.bg_surface)
+                    .stroke(egui::Stroke::new(1.0, p.border_subtle))
+                    .inner_margin(egui::Margin::symmetric(16, 8)),
             )
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let logo = if ctx.theme() == egui::Theme::Light {
+                ui.horizontal_centered(|ui| {
+                    let logo = if p.is_light {
                         &self.logo_light
                     } else {
                         &self.logo_dark
                     };
-                    ui.add(egui::Image::new((logo.id(), egui::vec2(26.0, 26.0))));
-                    ui.add_space(6.0);
-                    ui.label(egui::RichText::new("TOTO").color(ACCENT_RED).strong().size(15.0));
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.label(egui::RichText::new("FISH").color(TEXT_PRIMARY).strong().size(15.0));
-                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let brand_resp = ui
+                        .horizontal(|ui| {
+                            ui.add(egui::Image::new((logo.id(), egui::vec2(28.0, 28.0))));
+                            ui.add_space(6.0);
+                            ui.label(display_text("TOTO", 15.5).color(p.accent).strong());
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            ui.label(display_text("FISH", 15.5).color(p.text_primary).strong());
+                        })
+                        .response
+                        .interact(egui::Sense::click());
+                    if brand_resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if brand_resp.clicked() {
+                        self.active_view = AppView::Home;
+                        self.home_state.refresh(&self.store);
+                    }
+
+                    ui.spacing_mut().item_spacing.x = 6.0;
                     ui.add_space(16.0);
 
                     for (view, label) in [
+                        (AppView::Home, "Home"),
                         (AppView::Analyze, "Analyze"),
                         (AppView::Academy, "Academy"),
                         (AppView::Repertoire, "Repertoire"),
-                        (AppView::Diagnostics, "Diagnostics"),
+                        (AppView::Diagnostics, "Insights"),
                         (AppView::Drills, "Drills"),
                     ] {
                         let active = self.active_view == view;
-                        if ui
-                            .selectable_label(
-                                active,
-                                egui::RichText::new(label)
-                                    .color(if active { TEXT_PRIMARY } else { TEXT_SECONDARY })
-                                    .strong(),
-                            )
-                            .clicked()
-                        {
+                        let nav_label = if view == AppView::Diagnostics && self.pro_details {
+                            "Diagnostics"
+                        } else {
+                            label
+                        };
+                        let btn = egui::Button::new(
+                            egui::RichText::new(nav_label)
+                                .color(if active { p.text_primary } else { p.text_secondary })
+                                .strong()
+                                .size(12.5),
+                        )
+                        .fill(if active {
+                            p.accent_soft
+                        } else {
+                            egui::Color32::TRANSPARENT
+                        })
+                        .stroke(if active {
+                            egui::Stroke::new(1.0, p.accent)
+                        } else {
+                            egui::Stroke::NONE
+                        })
+                        .corner_radius(egui::CornerRadius::same(8));
+
+                        let resp = ui.add(btn);
+                        if resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if resp.clicked() {
                             self.active_view = view;
+                            if view == AppView::Home {
+                                self.home_state.refresh(&self.store);
+                            }
                             if view == AppView::Academy {
                                 self.academy_state.refresh_all(&self.store);
                             }
@@ -1297,6 +1370,64 @@ impl TotoFishApp {
                             self.settings_modal.sync_from(&self.settings);
                             self.settings_modal.open = true;
                         }
+
+                        // Dark / Light theme switch using both logos
+                        let theme_lbl = if self.ui_theme == UiTheme::Dark {
+                            "Light"
+                        } else {
+                            "Dark"
+                        };
+                        if ui
+                            .button(theme_lbl)
+                            .on_hover_text("Switch between Obsidian Dark and Daylight Ivory themes")
+                            .clicked()
+                        {
+                            self.ui_theme = match self.ui_theme {
+                                UiTheme::Dark => UiTheme::Light,
+                                UiTheme::Light => UiTheme::Dark,
+                            };
+                            apply_theme(ctx, self.ui_theme);
+                        }
+
+                        // Pro Details toggle (Plain-English by default)
+                        let pro_btn = egui::Button::new(
+                            egui::RichText::new(if self.pro_details {
+                                "Pro: On"
+                            } else {
+                                "Pro: Off"
+                            })
+                            .color(if self.pro_details {
+                                p.accent
+                            } else {
+                                p.text_secondary
+                            })
+                            .size(11.5)
+                            .strong(),
+                        )
+                        .fill(if self.pro_details {
+                            p.accent_soft
+                        } else {
+                            p.bg_elevated
+                        })
+                        .stroke(egui::Stroke::new(
+                            1.0,
+                            if self.pro_details {
+                                p.accent
+                            } else {
+                                p.border_subtle
+                            },
+                        ))
+                        .corner_radius(egui::CornerRadius::same(8));
+                        if ui
+                            .add(pro_btn)
+                            .on_hover_text(
+                                "Plain-English mode by default. Turn on Pro Details to show ACPL, MultiPV, depth, and raw engine telemetry.",
+                            )
+                            .clicked()
+                        {
+                            self.pro_details = !self.pro_details;
+                        }
+
                         let mute_lbl = if self.audio.is_muted() {
                             "Sound: Off"
                         } else {
@@ -1315,14 +1446,18 @@ impl TotoFishApp {
                         }
                         let (sf_lbl, sf_col) = if self.engine_status.available {
                             (
-                                self.engine_status
-                                    .name
-                                    .as_deref()
-                                    .unwrap_or("Stockfish ready"),
-                                GREEN,
+                                if self.pro_details {
+                                    self.engine_status
+                                        .name
+                                        .as_deref()
+                                        .unwrap_or("Stockfish ready")
+                                } else {
+                                    "Coach ready"
+                                },
+                                p.green,
                             )
                         } else {
-                            ("Engine missing", ACCENT_RED)
+                            ("Engine missing", p.accent)
                         };
                         let pill = egui::RichText::new(format!("* {}", sf_lbl))
                             .color(sf_col)
@@ -1334,10 +1469,10 @@ impl TotoFishApp {
                     });
                 });
             });
-        let _ = ctx;
     }
 
     fn render_analyze_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let p = palette(ctx);
         if !self.sidebar_collapsed {
             egui::Panel::left("library_sidebar")
                 .resizable(true)
@@ -1346,13 +1481,13 @@ impl TotoFishApp {
                 .max_size(360.0)
                 .frame(
                     egui::Frame::new()
-                        .fill(BG_SURFACE)
-                        .stroke(egui::Stroke::new(1.0, BORDER_SUBTLE))
+                        .fill(p.bg_surface)
+                        .stroke(egui::Stroke::new(1.0, p.border_subtle))
                         .inner_margin(egui::Margin::same(10)),
                 )
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("GAMES").color(TEXT_MUTED).size(10.5).strong());
+                        ui.label(egui::RichText::new("GAMES").color(p.text_muted).size(10.5).strong());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.small_button("<").on_hover_text("Collapse sidebar").clicked() {
                                 self.sidebar_collapsed = true;
@@ -1534,9 +1669,9 @@ impl TotoFishApp {
             .max_size(960.0)
             .frame(
                 egui::Frame::new()
-                    .fill(BG_SURFACE)
-                    .stroke(egui::Stroke::new(1.0, BORDER))
-                    .inner_margin(egui::Margin::same(12)),
+                    .fill(p.bg_surface)
+                    .stroke(egui::Stroke::new(1.0, p.border_subtle))
+                    .inner_margin(egui::Margin::same(14)),
             )
             .show(ui, |ui| {
                 let props = ReviewPanelProps {
@@ -1561,6 +1696,7 @@ impl TotoFishApp {
                     deep_error: self.deep_error.as_deref(),
                     llm_enabled: self.settings.llm_enabled,
                     narrating_ply: self.narrating_ply,
+                    pro_details: self.pro_details,
                 };
                 let act = render_review_panel(ui, ctx, &self.store, &mut self.review_panel, &props);
                 if let Some(m) = act.set_review_mode {
@@ -1979,9 +2115,52 @@ impl eframe::App for TotoFishApp {
 
         self.render_topbar(ui, &ctx);
 
+        let p = palette(&ctx);
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG_BASE).inner_margin(egui::Margin::same(0)))
+            .frame(egui::Frame::new().fill(p.bg_base).inner_margin(egui::Margin::same(0)))
             .show(ui, |ui| match self.active_view {
+                AppView::Home => {
+                    let logo_hero = if p.is_light {
+                        &self.logo_hero_light
+                    } else {
+                        &self.logo_hero_dark
+                    };
+                    let props = HomeViewProps {
+                        games: &self.games,
+                        engine_available: self.engine_status.available,
+                        engine_name: self.engine_status.name.as_deref(),
+                        pro_details: self.pro_details,
+                        logo_hero,
+                    };
+                    let act = render_home_view(ui, &ctx, &self.home_state, &props);
+                    if let Some(gid) = act.open_game_id {
+                        self.open_game(gid, 0);
+                    }
+                    if act.open_import {
+                        self.import_modal.status = None;
+                        self.import_modal.error = None;
+                        self.import_modal.open = true;
+                    }
+                    if act.open_drills {
+                        self.drills_state.sub_tab = DrillsSubTab::Srs;
+                        self.drills_state.due_only = true;
+                        self.drills_state.load_all(&self.store);
+                        self.active_view = AppView::Drills;
+                    }
+                    if act.open_repertoire_library {
+                        self.repertoire_state.mode = crate::ui::repertoire_view::RepMode::Library;
+                        self.repertoire_state.refresh(&self.store, None);
+                        self.active_view = AppView::Repertoire;
+                    }
+                    if act.open_academy {
+                        self.academy_state.refresh_all(&self.store);
+                        self.active_view = AppView::Academy;
+                    }
+                    if act.open_settings {
+                        self.settings_modal.sync_from(&self.settings);
+                        self.settings_modal.open = true;
+                    }
+                }
                 AppView::Analyze => self.render_analyze_view(ui, &ctx),
                 AppView::Academy => {
                     let act = render_academy_view(
@@ -2200,6 +2379,8 @@ impl eframe::App for TotoFishApp {
             sidebar_collapsed: self.sidebar_collapsed,
             orientation_black: self.orientation == Color::Black,
             deep_auto_follow: self.deep_auto_follow,
+            ui_theme: self.ui_theme,
+            pro_details: self.pro_details,
         };
         eframe::set_value(storage, eframe::APP_KEY, &state);
     }
