@@ -1410,11 +1410,25 @@ pub fn render_repertoire_view(
 
     let mut pending_explorer_uci: Option<String> = None;
 
-    egui::Panel::right("rep_panel_v3")
-        .resizable(true)
-        .default_size(right_default)
-        .min_size(340.0)
-        .max_size(right_max)
+    let panel_id = if st.mode == RepMode::Learn {
+        "rep_learn_panel_v1"
+    } else {
+        "rep_panel_v3"
+    };
+    let right_panel = if st.mode == RepMode::Learn {
+        let fixed_w = (avail_after_top.x * 0.34).clamp(360.0, 440.0);
+        egui::Panel::right(panel_id)
+            .resizable(false)
+            .exact_size(fixed_w)
+    } else {
+        egui::Panel::right(panel_id)
+            .resizable(true)
+            .default_size(right_default)
+            .min_size(340.0)
+            .max_size(right_max)
+    };
+
+    right_panel
         .frame(
             egui::Frame::new()
                 .fill(p.bg_base)
@@ -1469,7 +1483,9 @@ pub fn render_repertoire_view(
                         .corner_radius(CornerRadius::same(16))
                         .inner_margin(egui::Margin::same(18))
                         .show(ui, |ui| {
+                            let inner_w = ui.available_width().max(260.0);
                             ui.set_min_height((card_h - 36.0).max(260.0));
+                            ui.set_max_width(inner_w);
 
                             // Header row: mode label + course selector + variation # selector
                             let mut picked_course: Option<usize> = None;
@@ -1487,7 +1503,7 @@ pub fn render_repertoire_view(
                                         .strong(),
                                 );
                                 egui::ComboBox::from_id_salt("learn_course_combo")
-                                    .width((ui.available_width() - 86.0).clamp(110.0, 260.0))
+                                    .width((inner_w - 118.0).clamp(110.0, 240.0))
                                     .selected_text(
                                         RichText::new(&cur_course_name)
                                             .color(p.text_primary)
@@ -1537,7 +1553,7 @@ pub fn render_repertoire_view(
 
                             ui.add_space(20.0);
 
-                            // High-contrast Coach Speech Bubble with piece avatar
+                            // High-contrast Coach Speech Bubble with piece avatar (strictly bounded width)
                             let (bubble_bg, bubble_fg, bubble_muted) = if p.is_light {
                                 (
                                     egui::Color32::from_rgb(0x18, 0x1C, 0x24),
@@ -1552,6 +1568,7 @@ pub fn render_repertoire_view(
                                 )
                             };
 
+                            let bubble_w = (inner_w - 34.0 - 12.0).max(160.0);
                             ui.horizontal_top(|ui| {
                                 ui.spacing_mut().item_spacing.x = 12.0;
                                 let (av_rect, _) = ui.allocate_exact_size(
@@ -1571,142 +1588,180 @@ pub fn render_repertoire_view(
                                     egui::Color32::WHITE,
                                 );
 
-                                egui::Frame::new()
-                                    .fill(bubble_bg)
-                                    .stroke(Stroke::NONE)
-                                    .corner_radius(CornerRadius::same(14))
-                                    .inner_margin(egui::Margin::same(16))
-                                    .show(ui, |ui| {
-                                        ui.label(
-                                            RichText::new(&st.learn_coach_msg)
-                                                .color(bubble_fg)
-                                                .size(14.0),
-                                        );
-
-                                        if st.learn_show_hint && awaiting_user {
-                                            if let Some(ref node) = active_step {
-                                                if let Some((from_sq, _)) =
-                                                    split_uci(&node.move_uci)
-                                                {
-                                                    ui.add_space(6.0);
-                                                    ui.label(
-                                                        RichText::new(format!(
-                                                            "Hint: move the piece highlighted on {}.",
-                                                            from_sq
-                                                        ))
-                                                        .color(bubble_muted)
-                                                        .size(12.0),
-                                                    );
-                                                }
-                                            }
-                                        }
-
-                                        if st.learn_show_move && awaiting_user {
-                                            if let Some(ref node) = active_step {
-                                                ui.add_space(6.0);
-                                                ui.label(
-                                                    RichText::new(format!(
-                                                        "Recommended move: {}.",
-                                                        node.move_san
-                                                    ))
-                                                    .color(bubble_muted)
-                                                    .size(12.0)
-                                                    .strong(),
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(bubble_w, 0.0),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| {
+                                        ui.set_max_width(bubble_w);
+                                        egui::Frame::new()
+                                            .fill(bubble_bg)
+                                            .stroke(Stroke::NONE)
+                                            .corner_radius(CornerRadius::same(14))
+                                            .inner_margin(egui::Margin::same(16))
+                                            .show(ui, |ui| {
+                                                let text_w = (bubble_w - 32.0).max(120.0);
+                                                ui.set_min_width(text_w);
+                                                ui.set_max_width(text_w);
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(&st.learn_coach_msg)
+                                                            .color(bubble_fg)
+                                                            .size(14.0),
+                                                    )
+                                                    .wrap(),
                                                 );
-                                            }
-                                        }
 
-                                        if st.learn_wrong.is_some() {
-                                            ui.add_space(12.0);
-                                            ui.horizontal(|ui| {
-                                                let try_btn = egui::Button::new(
-                                                    RichText::new("Try again")
-                                                        .color(egui::Color32::WHITE)
-                                                        .size(12.5)
-                                                        .strong(),
-                                                )
-                                                .fill(egui::Color32::from_rgb(0x23, 0x27, 0x33))
-                                                .corner_radius(CornerRadius::same(8))
-                                                .stroke(Stroke::NONE)
-                                                .min_size(egui::vec2(88.0, 30.0));
-                                                if ui
-                                                    .add(try_btn)
-                                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                                    .clicked()
-                                                {
-                                                    st.retry_learn_move();
+                                                if st.learn_show_hint && awaiting_user {
+                                                    if let Some(ref node) = active_step {
+                                                        if let Some((from_sq, _)) =
+                                                            split_uci(&node.move_uci)
+                                                        {
+                                                            ui.add_space(6.0);
+                                                            ui.add(
+                                                                egui::Label::new(
+                                                                    RichText::new(format!(
+                                                                        "Hint: move the piece highlighted on {}.",
+                                                                        from_sq
+                                                                    ))
+                                                                    .color(bubble_muted)
+                                                                    .size(12.0),
+                                                                )
+                                                                .wrap(),
+                                                            );
+                                                        }
+                                                    }
                                                 }
-                                                let show_btn = egui::Button::new(
-                                                    RichText::new("Show move")
-                                                        .color(bubble_muted)
-                                                        .size(12.0),
-                                                )
-                                                .frame(false);
-                                                if ui
-                                                    .add(show_btn)
-                                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                                    .clicked()
-                                                {
-                                                    st.retry_learn_move();
-                                                    st.learn_show_move = true;
-                                                }
-                                            });
-                                        } else if st.learn_line_complete {
-                                            ui.add_space(12.0);
-                                            ui.horizontal_wrapped(|ui| {
-                                                if ui
-                                                    .add(primary_button("Next variation"))
-                                                    .clicked()
-                                                {
-                                                    st.next_learn_variation(Some(Instant::now()));
-                                                    if st.learn_opp_reply_at.is_some() {
-                                                        ctx.request_repaint_after(
-                                                            Duration::from_millis(60),
+
+                                                if st.learn_show_move && awaiting_user {
+                                                    if let Some(ref node) = active_step {
+                                                        ui.add_space(6.0);
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(format!(
+                                                                    "Recommended move: {}.",
+                                                                    node.move_san
+                                                                ))
+                                                                .color(bubble_muted)
+                                                                .size(12.0)
+                                                                .strong(),
+                                                            )
+                                                            .wrap(),
                                                         );
                                                     }
                                                 }
-                                                let replay_btn = egui::Button::new(
-                                                    RichText::new("Replay")
-                                                        .color(egui::Color32::WHITE)
-                                                        .size(12.5),
-                                                )
-                                                .fill(egui::Color32::from_rgb(0x23, 0x27, 0x33))
-                                                .corner_radius(CornerRadius::same(8))
-                                                .stroke(Stroke::NONE)
-                                                .min_size(egui::vec2(72.0, 30.0));
-                                                if ui
-                                                    .add(replay_btn)
-                                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                                    .clicked()
-                                                {
-                                                    st.start_learn_line(Some(Instant::now()));
-                                                    if st.learn_opp_reply_at.is_some() {
-                                                        ctx.request_repaint_after(
-                                                            Duration::from_millis(60),
-                                                        );
-                                                    }
+
+                                                if st.learn_wrong.is_some() {
+                                                    ui.add_space(12.0);
+                                                    ui.horizontal(|ui| {
+                                                        let try_btn = egui::Button::new(
+                                                            RichText::new("Try again")
+                                                                .color(egui::Color32::WHITE)
+                                                                .size(12.5)
+                                                                .strong(),
+                                                        )
+                                                        .fill(egui::Color32::from_rgb(0x23, 0x27, 0x33))
+                                                        .corner_radius(CornerRadius::same(8))
+                                                        .stroke(Stroke::NONE)
+                                                        .min_size(egui::vec2(88.0, 30.0));
+                                                        if ui
+                                                            .add(try_btn)
+                                                            .on_hover_cursor(
+                                                                egui::CursorIcon::PointingHand,
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            st.retry_learn_move();
+                                                        }
+                                                        let show_btn = egui::Button::new(
+                                                            RichText::new("Show move")
+                                                                .color(bubble_muted)
+                                                                .size(12.0),
+                                                        )
+                                                        .frame(false);
+                                                        if ui
+                                                            .add(show_btn)
+                                                            .on_hover_cursor(
+                                                                egui::CursorIcon::PointingHand,
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            st.retry_learn_move();
+                                                            st.learn_show_move = true;
+                                                        }
+                                                    });
+                                                } else if st.learn_line_complete {
+                                                    ui.add_space(12.0);
+                                                    ui.horizontal(|ui| {
+                                                        if ui
+                                                            .add(primary_button("Next variation"))
+                                                            .clicked()
+                                                        {
+                                                            st.next_learn_variation(Some(
+                                                                Instant::now(),
+                                                            ));
+                                                            if st.learn_opp_reply_at.is_some() {
+                                                                ctx.request_repaint_after(
+                                                                    Duration::from_millis(60),
+                                                                );
+                                                            }
+                                                        }
+                                                        let replay_btn = egui::Button::new(
+                                                            RichText::new("Replay")
+                                                                .color(egui::Color32::WHITE)
+                                                                .size(12.5),
+                                                        )
+                                                        .fill(egui::Color32::from_rgb(0x23, 0x27, 0x33))
+                                                        .corner_radius(CornerRadius::same(8))
+                                                        .stroke(Stroke::NONE)
+                                                        .min_size(egui::vec2(72.0, 30.0));
+                                                        if ui
+                                                            .add(replay_btn)
+                                                            .on_hover_cursor(
+                                                                egui::CursorIcon::PointingHand,
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            st.start_learn_line(Some(
+                                                                Instant::now(),
+                                                            ));
+                                                            if st.learn_opp_reply_at.is_some() {
+                                                                ctx.request_repaint_after(
+                                                                    Duration::from_millis(60),
+                                                                );
+                                                            }
+                                                        }
+                                                    });
                                                 }
                                             });
-                                        }
-                                    });
+                                    },
+                                );
                             });
 
                             ui.add_space(18.0);
 
-                            // Subtle context line + moves played so far
-                            ui.label(
-                                RichText::new(format!("{}  |  {}", cur_var_name, cur_course_side))
+                            // Subtle context line + moves played so far (wrapped so panel never widens)
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!(
+                                        "{}  |  {}",
+                                        cur_var_name, cur_course_side
+                                    ))
                                     .color(p.text_muted)
                                     .size(11.5),
+                                )
+                                .wrap(),
                             );
                             let strip = format_move_strip(&line_nodes, st.learn_step_idx);
                             if !strip.is_empty() {
                                 ui.add_space(6.0);
-                                ui.label(
-                                    RichText::new(strip)
-                                        .monospace()
-                                        .color(p.text_secondary)
-                                        .size(12.0),
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(strip)
+                                            .monospace()
+                                            .color(p.text_secondary)
+                                            .size(12.0),
+                                    )
+                                    .wrap(),
                                 );
                             }
 
