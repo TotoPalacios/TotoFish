@@ -2301,6 +2301,7 @@ impl eframe::App for TotoFishApp {
                             &mut self.diagnostics_state,
                             &self.batch_status,
                             self.engine_status.available,
+                            &self.pieces,
                         );
                         if act.refresh {
                             self.refresh_diagnostics();
