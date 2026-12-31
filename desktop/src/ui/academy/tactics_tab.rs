@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use egui::{CornerRadius, Stroke, Ui};
 use shakmaty::{Color, Position};
@@ -49,6 +49,8 @@ pub struct TacticsTabState {
     pub board: BoardInteraction,
     pub show_solution_text: bool,
     pub rated_this_puzzle: bool,
+    pub auto_next: bool,
+    pending_auto_next_at: Option<Instant>,
 
     pub timed_preset: TimedPreset,
     pub timed: Option<TimedDrillSession>,
@@ -69,6 +71,8 @@ impl Default for TacticsTabState {
             board: BoardInteraction::default(),
             show_solution_text: false,
             rated_this_puzzle: false,
+            auto_next: false,
+            pending_auto_next_at: None,
             timed_preset: TimedPreset::Min3,
             timed: None,
             timed_saved: false,
@@ -79,6 +83,37 @@ impl Default for TacticsTabState {
 }
 
 impl TacticsTabState {
+    pub fn set_auto_next(&mut self, enabled: bool) {
+        self.auto_next = enabled;
+        if !enabled {
+            self.pending_auto_next_at = None;
+        }
+    }
+
+    pub fn schedule_auto_next(&mut self, now: Instant) {
+        if self.auto_next && self.sub_mode == TacticsSubMode::Standard {
+            self.pending_auto_next_at = Some(now + Duration::from_millis(850));
+        }
+    }
+
+    pub fn poll_auto_next(&mut self, now: Instant) -> Option<Duration> {
+        let at = self.pending_auto_next_at?;
+        if !self.auto_next || self.sub_mode != TacticsSubMode::Standard {
+            self.pending_auto_next_at = None;
+            return None;
+        }
+        if now >= at {
+            self.pending_auto_next_at = None;
+            self.advance_puzzle();
+            None
+        } else {
+            Some(
+                at.saturating_duration_since(now)
+                    .min(Duration::from_millis(80)),
+            )
+        }
+    }
+
     pub fn reload(&mut self, store: &Store) {
         self.rating = store.get_academy_tactics_rating().unwrap_or(1200);
         self.stats = store.list_tactics_stats().unwrap_or_default();
@@ -101,6 +136,7 @@ impl TacticsTabState {
         self.board.clear_annotations();
         self.show_solution_text = false;
         self.rated_this_puzzle = false;
+        self.pending_auto_next_at = None;
         let Some(p) = self.current_puzzle() else {
             self.session = None;
             return;
@@ -121,6 +157,7 @@ impl TacticsTabState {
     }
 
     fn advance_puzzle(&mut self) {
+        self.pending_auto_next_at = None;
         if self.queue.is_empty() {
             return;
         }
@@ -217,6 +254,10 @@ pub fn render_tactics_tab(
 ) -> (bool, AcademyUiActions) {
     let mut dirty = false;
     let mut actions = AcademyUiActions::default();
+
+    if let Some(wait) = st.poll_auto_next(Instant::now()) {
+        ctx.request_repaint_after(wait);
+    }
 
     if st.timed.as_ref().map(|t| t.active).unwrap_or(false) {
         ctx.request_repaint_after(Duration::from_millis(200));
@@ -434,6 +475,8 @@ pub fn render_tactics_tab(
             ui.add_space(6.0);
 
             let mut do_advance = false;
+            let mut toggled_auto: Option<bool> = None;
+            let cur_auto_next = st.auto_next;
             if let Some(ref mut sess) = st.session {
                 if let Some(ref fb) = sess.feedback {
                     feedback_banner(ui, fb);
@@ -475,10 +518,21 @@ pub fn render_tactics_tab(
                     if ui.button("Next Puzzle").clicked() {
                         do_advance = true;
                     }
+                    let mut auto_n = cur_auto_next;
+                    if ui
+                        .checkbox(&mut auto_n, "Auto-next")
+                        .on_hover_text("Automatically advance to the next puzzle after solving")
+                        .changed()
+                    {
+                        toggled_auto = Some(auto_n);
+                    }
                     if ui.button("Open in Deep Dive").clicked() {
                         actions.open_deep_dive_fen = Some(sess.current_fen.clone());
                     }
                 });
+            }
+            if let Some(enabled) = toggled_auto {
+                st.set_auto_next(enabled);
             }
             if do_advance {
                 st.advance_puzzle();
@@ -589,6 +643,11 @@ pub fn render_tactics_tab(
                         if !st.finalize_timed_if_needed(store) {
                             st.advance_puzzle();
                         }
+                    } else {
+                        st.schedule_auto_next(Instant::now());
+                        if st.pending_auto_next_at.is_some() {
+                            ctx.request_repaint_after(Duration::from_millis(80));
+                        }
                     }
                     dirty = true;
                 }
@@ -616,4 +675,42 @@ pub fn render_tactics_tab(
         });
 
     (dirty, actions)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tactics_auto_next_advances_cancels_and_avoids_double_advance() {
+        let mut st = TacticsTabState::default();
+        assert!(st.queue.len() >= 2);
+        assert_eq!(st.queue_pos, 0);
+
+        let t0 = Instant::now();
+        // When off, scheduling is a no-op
+        st.schedule_auto_next(t0);
+        assert!(st.pending_auto_next_at.is_none());
+
+        // Turn on, schedule, verify wait before deadline and advance at deadline
+        st.set_auto_next(true);
+        st.schedule_auto_next(t0);
+        assert!(st.poll_auto_next(t0 + Duration::from_millis(200)).is_some());
+        assert_eq!(st.queue_pos, 0);
+
+        assert!(st.poll_auto_next(t0 + Duration::from_millis(900)).is_none());
+        assert_eq!(st.queue_pos, 1);
+
+        // Toggling off cancels any pending timer
+        st.schedule_auto_next(t0);
+        st.set_auto_next(false);
+        assert!(st.pending_auto_next_at.is_none());
+
+        // Manual advance clears pending timer so it never double-advances
+        st.set_auto_next(true);
+        st.schedule_auto_next(t0);
+        st.advance_puzzle();
+        assert_eq!(st.queue_pos, 2 % st.queue.len());
+        assert!(st.pending_auto_next_at.is_none());
+    }
 }
