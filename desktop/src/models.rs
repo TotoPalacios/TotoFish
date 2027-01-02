@@ -568,6 +568,8 @@ pub struct BlownWin {
     pub slip_headline: String,
     pub fen_at_peak: String,
     pub played_at: Option<String>,
+    #[serde(default)]
+    pub win_curve: Vec<f32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

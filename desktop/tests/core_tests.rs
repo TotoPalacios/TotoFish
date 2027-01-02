@@ -391,14 +391,54 @@ fn test_diagnostics_aggregation_smoke() {
     let drills = extract_drills_from_review(&game, &saved, Some("PALACI0S"), 8.0);
     assert_eq!(drills.len(), 1);
 
-    let (_, bundles) = store.get_reviewed_games_and_moves(None, None, None).unwrap();
+    let (total_filtered, bundles) = store
+        .get_reviewed_games_and_moves(Some("PALACI0S"), Some("blitz"), Some("white"))
+        .unwrap();
+    assert_eq!(total_filtered, 1);
+    assert_eq!(bundles.len(), 1);
+    let (total_black, black_bundles) = store
+        .get_reviewed_games_and_moves(Some("PALACI0S"), Some("blitz"), Some("black"))
+        .unwrap();
+    assert_eq!(total_black, 0);
+    assert!(black_bundles.is_empty());
+
     let players = store.list_players(20).unwrap();
     let activity = store.get_activity_summary().unwrap();
-    let diag = compute_diagnostics(1, &bundles, Some("PALACI0S"), None, None, players, activity);
+    let diag = compute_diagnostics(
+        total_filtered,
+        &bundles,
+        Some("PALACI0S"),
+        Some("white"),
+        Some("blitz"),
+        players,
+        activity,
+    );
     assert_eq!(diag.overview.losses, 1);
+    assert_eq!(diag.overview.black_accuracy, 0.0);
+    assert!(diag.overview.white_accuracy > 0.0);
     assert_eq!(diag.blown_wins.len(), 1);
+    assert_eq!(diag.blown_wins[0].win_curve, vec![85.0, 85.0, 20.0]);
     assert_eq!(diag.time_trouble.worst_moves.len(), 1);
     assert_eq!(diag.tactical_themes[0].tag, "hanging_piece");
+
+    // verify opening_bleed is not truncated at 25 rows
+    let mut many_bundles = Vec::new();
+    for i in 0..28 {
+        let mut b = bundles[0].clone();
+        b.review.eco = Some(format!("C{:02}", i));
+        b.review.opening_name = Some(format!("Opening {}", i));
+        many_bundles.push(b);
+    }
+    let diag_many = compute_diagnostics(
+        28,
+        &many_bundles,
+        Some("PALACI0S"),
+        Some("white"),
+        Some("blitz"),
+        vec![],
+        Default::default(),
+    );
+    assert_eq!(diag_many.opening_bleed.len(), 28);
 }
 
 #[test]
@@ -413,7 +453,28 @@ fn test_existing_sqlite_db_compat_if_present() {
     let games = store.list_games(None, None, 50).unwrap();
     assert!(!games.is_empty());
     let _ = store.get_settings().unwrap();
-    let _ = store.get_activity_summary().unwrap();
+    let activity = store.get_activity_summary().unwrap();
+    let players = store.list_players(20).unwrap();
+    let main_player = players.first().map(|p| p.name.clone());
+    let (total, bundles) = store
+        .get_reviewed_games_and_moves(main_player.as_deref(), None, None)
+        .unwrap();
+    assert!(total >= bundles.len());
+    let diag = compute_diagnostics(
+        total,
+        &bundles,
+        main_player.as_deref(),
+        None,
+        None,
+        players,
+        activity,
+    );
+    assert_eq!(diag.overview.total_games, total);
+    assert_eq!(diag.activity.days.len(), 7);
+    assert!(!diag.opening_bleed.is_empty());
+    for bw in &diag.blown_wins {
+        assert!(bw.win_curve.len() >= 2);
+    }
     let _ = std::fs::remove_file(&tmp_copy);
 }
 

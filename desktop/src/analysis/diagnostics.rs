@@ -239,29 +239,39 @@ pub fn compute_diagnostics(
         }
 
         reviewed_matched += 1;
-        white_accs.push(review.white_accuracy);
-        black_accs.push(review.black_accuracy);
-        white_acpls.push(review.white_acpl);
-        black_acpls.push(review.black_acpl);
+        let match_white = colors.contains(&"white");
+        let match_black = colors.contains(&"black");
+        if match_white {
+            white_accs.push(review.white_accuracy);
+            white_acpls.push(review.white_acpl);
+        }
+        if match_black {
+            black_accs.push(review.black_accuracy);
+            black_acpls.push(review.black_acpl);
+        }
 
         if let Some(ref pa) = review.summary.phase_accuracy {
-            if let Some(v) = pa.white.opening {
-                w_phase_o.push(v);
+            if match_white {
+                if let Some(v) = pa.white.opening {
+                    w_phase_o.push(v);
+                }
+                if let Some(v) = pa.white.middlegame {
+                    w_phase_m.push(v);
+                }
+                if let Some(v) = pa.white.endgame {
+                    w_phase_e.push(v);
+                }
             }
-            if let Some(v) = pa.white.middlegame {
-                w_phase_m.push(v);
-            }
-            if let Some(v) = pa.white.endgame {
-                w_phase_e.push(v);
-            }
-            if let Some(v) = pa.black.opening {
-                b_phase_o.push(v);
-            }
-            if let Some(v) = pa.black.middlegame {
-                b_phase_m.push(v);
-            }
-            if let Some(v) = pa.black.endgame {
-                b_phase_e.push(v);
+            if match_black {
+                if let Some(v) = pa.black.opening {
+                    b_phase_o.push(v);
+                }
+                if let Some(v) = pa.black.middlegame {
+                    b_phase_m.push(v);
+                }
+                if let Some(v) = pa.black.endgame {
+                    b_phase_e.push(v);
+                }
             }
         }
 
@@ -436,6 +446,23 @@ pub fn compute_diagnostics(
                             .iter()
                             .max_by(|a, b| a.win_loss.total_cmp(&b.win_loss))
                             .unwrap_or(peak_move);
+                        let mut win_curve = Vec::with_capacity(moves.len() + 1);
+                        if let Some(first) = moves.first() {
+                            let start_pct = if first.color == *side {
+                                first.win_pct_before
+                            } else {
+                                100.0 - first.win_pct_before
+                            };
+                            win_curve.push(start_pct.clamp(0.0, 100.0) as f32);
+                        }
+                        for m in moves {
+                            let pct = if m.color == *side {
+                                m.win_pct_after
+                            } else {
+                                100.0 - m.win_pct_after
+                            };
+                            win_curve.push(pct.clamp(0.0, 100.0) as f32);
+                        }
                         blown_wins.push(BlownWin {
                             game_id: game.id,
                             opponent: opponent.clone(),
@@ -453,6 +480,7 @@ pub fn compute_diagnostics(
                             slip_headline: slip.headline.clone(),
                             fen_at_peak: peak_move.fen_before.clone(),
                             played_at: game.played_at.clone(),
+                            win_curve,
                         });
                     }
                 }
@@ -484,7 +512,6 @@ pub fn compute_diagnostics(
             .total_cmp(&b.avg_eval_cp_at_exit)
             .then_with(|| b.games.cmp(&a.games))
     });
-    opening_bleed.truncate(25);
 
     let clock_out: Vec<ClockBucketRow> = CLOCK_BUCKETS
         .iter()

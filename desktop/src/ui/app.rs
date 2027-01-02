@@ -556,13 +556,12 @@ impl TotoFishApp {
         } else {
             Some(self.diagnostics_state.time_class_filter.as_str())
         };
-        let total = self.store.count_games().unwrap_or(0);
-        let bundles = self
+        let (total, bundles) = self
             .store
-            .get_reviewed_games_and_moves(player, color, tc)
-            .map(|(_, b)| b)
-            .unwrap_or_default();
+            .get_reviewed_games_and_moves(player, tc, color)
+            .unwrap_or_else(|_| (self.store.count_games().unwrap_or(0), Vec::new()));
         let activity = self.store.get_activity_summary().unwrap_or_default();
+        self.diagnostics_state.selected_time_trouble_idx = 0;
         self.diagnostics_state.data = Some(compute_diagnostics(
             total, &bundles, player, color, tc, players, activity,
         ));
@@ -2956,14 +2955,23 @@ impl eframe::App for TotoFishApp {
                     );
                 }
                 AppView::Diagnostics => {
-                    egui::Frame::new().inner_margin(egui::Margin::same(12)).show(ui, |ui| {
-                        let act = render_diagnostics_view(
-                            ui,
-                            &mut self.diagnostics_state,
-                            &self.batch_status,
-                            self.engine_status.available,
-                            &self.pieces,
-                        );
+                    let diag_bg = if p.is_light {
+                        p.bg_base
+                    } else {
+                        egui::Color32::BLACK
+                    };
+                    egui::Frame::new()
+                        .fill(diag_bg)
+                        .inner_margin(egui::Margin::symmetric(20, 14))
+                        .show(ui, |ui| {
+                            let act = render_diagnostics_view(
+                                ui,
+                                &mut self.diagnostics_state,
+                                &self.batch_status,
+                                self.engine_status.available,
+                                &self.pieces,
+                                self.settings.board_theme,
+                            );
                         if act.refresh {
                             self.refresh_diagnostics();
                         }
