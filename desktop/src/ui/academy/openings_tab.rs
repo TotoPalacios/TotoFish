@@ -20,8 +20,8 @@ use crate::ui::academy::{
 use crate::ui::board::{render_board_stage, BoardArrow, BoardInteraction, BoardProps, PlayerStrip};
 use crate::ui::pieces::PieceTextures;
 use crate::ui::theme::{
-    ACCENT_RED, BG_BASE, BG_ELEVATED, BG_SURFACE, BORDER, BORDER_SUBTLE, GREEN, INFO_BLUE,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    ACCENT_RED, BG_BASE, BG_ELEVATED, BG_SURFACE, GREEN, INFO_BLUE, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -304,7 +304,7 @@ pub fn render_openings_tab(
         .frame(
             egui::Frame::new()
                 .fill(BG_SURFACE)
-                .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                .stroke(Stroke::NONE)
                 .inner_margin(egui::Margin::same(10)),
         )
         .show(ui, |ui| {
@@ -327,8 +327,8 @@ pub fn render_openings_tab(
                 ui.add_space(6.0);
                 egui::Frame::new()
                     .fill(BG_ELEVATED)
-                    .stroke(Stroke::new(1.0, BORDER))
-                    .corner_radius(CornerRadius::same(6))
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::same(8))
                     .inner_margin(egui::Margin::same(8))
                     .show(ui, |ui| {
                         ui.add(
@@ -411,10 +411,11 @@ pub fn render_openings_tab(
                             } else {
                                 egui::Color32::TRANSPARENT
                             })
-                            .stroke(Stroke::new(
-                                1.0,
-                                if active { ACCENT_RED } else { BORDER_SUBTLE },
-                            ))
+                            .stroke(if active {
+                                Stroke::new(1.0, ACCENT_RED)
+                            } else {
+                                Stroke::NONE
+                            })
                             .corner_radius(CornerRadius::same(6))
                             .inner_margin(egui::Margin::symmetric(8, 6))
                             .show(ui, |ui| {
@@ -464,7 +465,7 @@ pub fn render_openings_tab(
         .frame(
             egui::Frame::new()
                 .fill(BG_SURFACE)
-                .stroke(Stroke::new(1.0, BORDER))
+                .stroke(Stroke::NONE)
                 .inner_margin(egui::Margin::same(12)),
         )
         .show(ui, |ui| {

@@ -20,8 +20,8 @@ use crate::ui::board::{
 };
 use crate::ui::pieces::PieceTextures;
 use crate::ui::theme::{
-    ACCENT_RED, AMBER, BG_BASE, BG_ELEVATED, BG_SURFACE, BORDER, BORDER_SUBTLE, GREEN, INFO_BLUE,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    ACCENT_RED, AMBER, BG_BASE, BG_ELEVATED, BG_SURFACE, GREEN, INFO_BLUE, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -160,7 +160,7 @@ pub fn render_academy_view(
         .frame(
             egui::Frame::new()
                 .fill(BG_SURFACE)
-                .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                .stroke(Stroke::NONE)
                 .inner_margin(egui::Margin::symmetric(12, 4)),
         )
         .show(ui, |ui| {
@@ -362,15 +362,10 @@ pub fn feedback_banner(ui: &mut Ui, fb: &SessionFeedback) {
         ),
         FeedbackTone::Neutral => (BG_ELEVATED, BG_ELEVATED),
     };
-    let border = if matches!(fb.tone, FeedbackTone::Neutral) {
-        BORDER
-    } else {
-        accent
-    };
     egui::Frame::new()
         .fill(bg)
-        .stroke(Stroke::new(1.0, border))
-        .corner_radius(CornerRadius::same(6))
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::same(8))
         .inner_margin(egui::Margin::symmetric(10, 8))
         .show(ui, |ui| {
             let text_col = if matches!(fb.tone, FeedbackTone::Neutral) {

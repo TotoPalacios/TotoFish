@@ -18,8 +18,8 @@ use crate::ui::academy::{arrow_color_for, feedback_banner, AcademyHotkey, Academ
 use crate::ui::board::{render_board_stage, BoardArrow, BoardInteraction, BoardProps, PlayerStrip};
 use crate::ui::pieces::PieceTextures;
 use crate::ui::theme::{
-    ACCENT_RED, AMBER, BG_BASE, BG_ELEVATED, BG_SURFACE, BORDER, BORDER_SUBTLE, GREEN, INFO_BLUE,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    ACCENT_RED, AMBER, BG_BASE, BG_ELEVATED, BG_SURFACE, GREEN, INFO_BLUE, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -274,7 +274,7 @@ pub fn render_tactics_tab(
         .frame(
             egui::Frame::new()
                 .fill(BG_SURFACE)
-                .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                .stroke(Stroke::NONE)
                 .inner_margin(egui::Margin::same(10)),
         )
         .show(ui, |ui| {
@@ -408,7 +408,7 @@ pub fn render_tactics_tab(
         .frame(
             egui::Frame::new()
                 .fill(BG_SURFACE)
-                .stroke(Stroke::new(1.0, BORDER))
+                .stroke(Stroke::NONE)
                 .inner_margin(egui::Margin::same(12)),
         )
         .show(ui, |ui| {

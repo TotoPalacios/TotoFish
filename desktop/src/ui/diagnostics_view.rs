@@ -48,14 +48,14 @@ pub struct DiagnosticsActions {
 }
 
 // ============================================================================
-// Editorial Crimson Studio Surface & Color Tokens (strictly borderless)
+// Editorial Studio Surface & Color Tokens (strictly borderless)
 // ============================================================================
 
 fn surface_fill(p: Palette) -> Color32 {
     if p.is_light {
         Color32::from_rgb(0xFF, 0xFF, 0xFF)
     } else {
-        Color32::from_rgb(0x0E, 0x11, 0x17)
+        Color32::from_rgb(0x11, 0x11, 0x11)
     }
 }
 
@@ -63,7 +63,7 @@ fn subtle_fill(p: Palette) -> Color32 {
     if p.is_light {
         Color32::from_rgb(0xF3, 0xF0, 0xEA)
     } else {
-        Color32::from_rgb(0x15, 0x19, 0x22)
+        Color32::from_rgb(0x18, 0x18, 0x1B)
     }
 }
 
@@ -71,7 +71,7 @@ fn track_fill(p: Palette) -> Color32 {
     if p.is_light {
         Color32::from_rgb(0xE8, 0xE4, 0xDC)
     } else {
-        Color32::from_rgb(0x1C, 0x21, 0x2C)
+        Color32::from_rgb(0x20, 0x20, 0x24)
     }
 }
 
@@ -79,7 +79,7 @@ fn hairline_color(p: Palette) -> Color32 {
     if p.is_light {
         Color32::from_rgba_unmultiplied(0x14, 0x17, 0x1F, 18)
     } else {
-        Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 15)
+        Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 16)
     }
 }
 
@@ -87,7 +87,7 @@ fn secondary_bar_ink(p: Palette) -> Color32 {
     if p.is_light {
         Color32::from_rgb(0x8A, 0x91, 0x9E)
     } else {
-        Color32::from_rgb(0x6E, 0x77, 0x87)
+        Color32::from_rgb(0x76, 0x7D, 0x8C)
     }
 }
 
@@ -96,16 +96,16 @@ fn studio_card(p: Palette) -> egui::Frame {
         .fill(surface_fill(p))
         .stroke(Stroke::NONE)
         .corner_radius(CornerRadius::same(16))
-        .inner_margin(egui::Margin::same(22))
+        .inner_margin(egui::Margin::same(26))
 }
 
 fn card_kicker(ui: &mut Ui, p: Palette, title: &str) {
     ui.label(
         RichText::new(title)
             .color(p.text_muted)
-            .size(10.5)
+            .size(11.0)
             .strong()
-            .extra_letter_spacing(0.9),
+            .extra_letter_spacing(1.0),
     );
 }
 
@@ -196,10 +196,9 @@ fn blunder_spike_color(rate: f64, p: Palette) -> Color32 {
 }
 
 // ============================================================================
-// Bespoke Native Painting Widgets (egui::Painter)
+// Bespoke Native Painting Widgets (large showcase scale)
 // ============================================================================
 
-/// Paints a sleek editorial accuracy ring with crisp stroke caps and display center text.
 fn paint_editorial_ring(
     ui: &mut Ui,
     diameter: f32,
@@ -230,7 +229,6 @@ fn paint_editorial_ring(
             ));
         }
         painter.add(Shape::line(pts.clone(), Stroke::new(stroke_w, arc_color)));
-        // Crisp rounded endcaps
         if let (Some(&start), Some(&end)) = (pts.first(), pts.last()) {
             painter.circle_filled(start, stroke_w * 0.5, arc_color);
             painter.circle_filled(end, stroke_w * 0.5, arc_color);
@@ -242,7 +240,7 @@ fn paint_editorial_ring(
             center,
             Align2::CENTER_CENTER,
             center_value,
-            display_font((diameter * 0.25).clamp(15.0, 24.0)),
+            display_font((diameter * 0.25).clamp(18.0, 28.0)),
             p.text_primary,
         );
     } else {
@@ -250,23 +248,22 @@ fn paint_editorial_ring(
             pos2(center.x, center.y - diameter * 0.09),
             Align2::CENTER_CENTER,
             center_value,
-            display_font((diameter * 0.26).clamp(16.0, 24.0)),
+            display_font((diameter * 0.26).clamp(18.0, 28.0)),
             p.text_primary,
         );
         painter.text(
-            pos2(center.x, center.y + diameter * 0.17),
+            pos2(center.x, center.y + diameter * 0.18),
             Align2::CENTER_CENTER,
             center_sub,
-            FontId::proportional((diameter * 0.125).clamp(9.5, 11.0)),
+            FontId::proportional((diameter * 0.12).clamp(10.0, 12.0)),
             p.text_muted,
         );
     }
 }
 
-/// Paints a mathematically centered 7-day activity tracker spanning the full available width.
 fn paint_seven_day_strip(ui: &mut Ui, days: &[crate::models::ActivityDay], p: Palette) {
-    let w = ui.available_width().max(140.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(w, 34.0), Sense::hover());
+    let w = ui.available_width().max(160.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
     let painter = ui.painter_at(rect);
     if days.is_empty() {
         return;
@@ -275,15 +272,15 @@ fn paint_seven_day_strip(ui: &mut Ui, days: &[crate::models::ActivityDay], p: Pa
     let step = rect.width() / count as f32;
     for (i, d) in days.iter().enumerate() {
         let cx = rect.left() + step * (i as f32 + 0.5);
-        let pill_w = (step - 8.0).clamp(18.0, 34.0);
-        let pill_r = Rect::from_center_size(pos2(cx, rect.top() + 8.0), vec2(pill_w, 6.0));
+        let pill_w = (step - 10.0).clamp(22.0, 46.0);
+        let pill_r = Rect::from_center_size(pos2(cx, rect.top() + 10.0), vec2(pill_w, 7.0));
         let fill = if d.active { p.accent } else { track_fill(p) };
-        painter.rect_filled(pill_r, CornerRadius::same(3), fill);
+        painter.rect_filled(pill_r, CornerRadius::same(4), fill);
         painter.text(
-            pos2(cx, rect.top() + 24.0),
+            pos2(cx, rect.top() + 28.0),
             Align2::CENTER_CENTER,
             &d.label,
-            FontId::proportional(10.5),
+            FontId::proportional(11.5),
             if d.active {
                 p.text_primary
             } else {
@@ -293,7 +290,6 @@ fn paint_seven_day_strip(ui: &mut Ui, days: &[crate::models::ActivityDay], p: Pa
     }
 }
 
-/// Paints a refined monochrome + crimson 3-axis spider chart for Opening / Middlegame / Endgame.
 fn paint_phase_radar(
     ui: &mut Ui,
     size: f32,
@@ -303,10 +299,10 @@ fn paint_phase_radar(
 ) {
     let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
     let painter = ui.painter_at(rect);
-    let center = pos2(rect.center().x, rect.center().y + 8.0);
-    let radius = (size * 0.36).max(28.0);
+    let center = pos2(rect.center().x, rect.center().y + 10.0);
+    let radius = (size * 0.37).max(40.0);
     let angles: [f32; 3] = [-FRAC_PI_2, -FRAC_PI_2 + TAU / 3.0, -FRAC_PI_2 + 2.0 * TAU / 3.0];
-    let labels = ["OPN", "MID", "END"];
+    let labels = ["OPENING", "MID", "END"];
 
     let grid_col = hairline_color(p);
     for step in [0.33_f32, 0.66, 1.0] {
@@ -323,14 +319,14 @@ fn paint_phase_radar(
         let tip = pos2(center.x + radius * a.cos(), center.y + radius * a.sin());
         painter.line_segment([center, tip], Stroke::new(1.0, grid_col));
         let lbl_pos = pos2(
-            center.x + (radius + 14.0) * a.cos(),
-            center.y + (radius + 12.0) * a.sin(),
+            center.x + (radius + 18.0) * a.cos(),
+            center.y + (radius + 14.0) * a.sin(),
         );
         painter.text(
             lbl_pos,
             Align2::CENTER_CENTER,
             labels[idx],
-            FontId::proportional(9.5),
+            FontId::proportional(10.0),
             p.text_muted,
         );
     }
@@ -354,27 +350,26 @@ fn paint_phase_radar(
     };
 
     let b_stroke = secondary_bar_ink(p);
-    let b_fill = Color32::from_rgba_unmultiplied(b_stroke.r(), b_stroke.g(), b_stroke.b(), 36);
+    let b_fill = Color32::from_rgba_unmultiplied(b_stroke.r(), b_stroke.g(), b_stroke.b(), 40);
     if let Some(pts) = poly_for(black_vals) {
-        painter.add(Shape::convex_polygon(pts, b_fill, Stroke::new(1.5, b_stroke)));
+        painter.add(Shape::convex_polygon(pts, b_fill, Stroke::new(1.8, b_stroke)));
     }
 
     let w_stroke = p.text_primary;
-    let w_fill = Color32::from_rgba_unmultiplied(p.accent.r(), p.accent.g(), p.accent.b(), 34);
+    let w_fill = Color32::from_rgba_unmultiplied(p.accent.r(), p.accent.g(), p.accent.b(), 38);
     if let Some(pts) = poly_for(white_vals) {
         painter.add(Shape::convex_polygon(
             pts.clone(),
             w_fill,
-            Stroke::new(1.8, w_stroke),
+            Stroke::new(2.0, w_stroke),
         ));
         for pt in pts {
-            painter.circle_filled(pt, 2.6, p.accent);
+            painter.circle_filled(pt, 3.2, p.accent);
         }
     }
 }
 
-/// Paints a sleek, minimal horizontal metric bar with right-aligned tabular percentage.
-fn paint_compact_bar_row(
+fn paint_bar_row(
     ui: &mut Ui,
     label: &str,
     pct: f64,
@@ -382,26 +377,26 @@ fn paint_compact_bar_row(
     bar_color: Color32,
     p: Palette,
 ) {
-    let w = ui.available_width().max(120.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(w, 22.0), Sense::hover());
+    let w = ui.available_width().max(140.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 28.0), Sense::hover());
     let painter = ui.painter_at(rect);
 
-    let lbl_w = 50.0_f32;
-    let val_w = 42.0_f32;
+    let lbl_w = 58.0_f32;
+    let val_w = 48.0_f32;
     let bar_x0 = rect.left() + lbl_w;
-    let bar_x1 = (rect.right() - val_w - 8.0).max(bar_x0 + 24.0);
+    let bar_x1 = (rect.right() - val_w - 10.0).max(bar_x0 + 36.0);
     let cy = rect.center().y;
 
     painter.text(
         pos2(rect.left(), cy),
         Align2::LEFT_CENTER,
         label,
-        FontId::monospace(11.0),
+        FontId::monospace(12.0),
         p.text_secondary,
     );
 
-    let bar_rect = Rect::from_min_max(pos2(bar_x0, cy - 3.0), pos2(bar_x1, cy + 3.0));
-    painter.rect_filled(bar_rect, CornerRadius::same(3), track_fill(p));
+    let bar_rect = Rect::from_min_max(pos2(bar_x0, cy - 4.0), pos2(bar_x1, cy + 4.0));
+    painter.rect_filled(bar_rect, CornerRadius::same(4), track_fill(p));
 
     let frac = if max_pct > 0.0 {
         (pct / max_pct).clamp(0.0, 1.0) as f32
@@ -409,10 +404,10 @@ fn paint_compact_bar_row(
         0.0
     };
     if frac > 0.0 {
-        let fill_w = (bar_rect.width() * frac).max(5.0);
+        let fill_w = (bar_rect.width() * frac).max(6.0);
         painter.rect_filled(
             Rect::from_min_size(bar_rect.min, vec2(fill_w, bar_rect.height())),
-            CornerRadius::same(3),
+            CornerRadius::same(4),
             bar_color,
         );
     }
@@ -428,12 +423,11 @@ fn paint_compact_bar_row(
         pos2(rect.right(), cy),
         Align2::RIGHT_CENTER,
         format!("{:.1}%", pct),
-        FontId::monospace(11.0),
+        FontId::monospace(12.0),
         val_col,
     );
 }
 
-/// Paints a bespoke win-probability collapse sparkline with translucent peak/drop fills.
 fn paint_blown_win_sparkline(
     ui: &mut Ui,
     size: egui::Vec2,
@@ -444,12 +438,11 @@ fn paint_blown_win_sparkline(
 ) {
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let painter = ui.painter_at(rect);
-    let inner = rect.shrink2(vec2(4.0, 6.0));
-    if inner.width() <= 8.0 || inner.height() <= 8.0 {
+    let inner = rect.shrink2(vec2(6.0, 8.0));
+    if inner.width() <= 10.0 || inner.height() <= 10.0 {
         return;
     }
 
-    // 50% equilibrium hairline
     let mid_y = inner.bottom() - inner.height() * 0.5;
     painter.line_segment(
         [pos2(inner.left(), mid_y), pos2(inner.right(), mid_y)],
@@ -475,7 +468,6 @@ fn paint_blown_win_sparkline(
     };
     let s: Vec<Pos2> = pts_pct.into_iter().map(to_pos).collect();
 
-    // Soft area fill under the winning climb (neutral/emerald tint)
     let climb_area = vec![
         pos2(s[0].x, inner.bottom()),
         s[0],
@@ -485,11 +477,10 @@ fn paint_blown_win_sparkline(
     ];
     painter.add(Shape::convex_polygon(
         climb_area,
-        Color32::from_rgba_unmultiplied(p.green.r(), p.green.g(), p.green.b(), 24),
+        Color32::from_rgba_unmultiplied(p.green.r(), p.green.g(), p.green.b(), 26),
         Stroke::NONE,
     ));
 
-    // Soft crimson area fill under the collapse
     let drop_area = vec![
         pos2(s[2].x, inner.bottom()),
         s[2],
@@ -499,17 +490,16 @@ fn paint_blown_win_sparkline(
     ];
     painter.add(Shape::convex_polygon(
         drop_area,
-        Color32::from_rgba_unmultiplied(p.accent.r(), p.accent.g(), p.accent.b(), 28),
+        Color32::from_rgba_unmultiplied(p.accent.r(), p.accent.g(), p.accent.b(), 30),
         Stroke::NONE,
     ));
 
-    painter.add(Shape::line(s[0..=2].to_vec(), Stroke::new(1.8, p.green)));
-    painter.add(Shape::line(s[2..].to_vec(), Stroke::new(2.0, p.accent)));
-    painter.circle_filled(s[2], 2.8, p.green);
-    painter.circle_filled(s[3], 2.8, p.accent);
+    painter.add(Shape::line(s[0..=2].to_vec(), Stroke::new(2.0, p.green)));
+    painter.add(Shape::line(s[2..].to_vec(), Stroke::new(2.2, p.accent)));
+    painter.circle_filled(s[2], 3.2, p.green);
+    painter.circle_filled(s[3], 3.2, p.accent);
 }
 
-/// Paints a crisp mini chessboard preview for a critical move position.
 fn paint_mini_board(
     ui: &mut Ui,
     size: f32,
@@ -527,7 +517,7 @@ fn paint_mini_board(
     let light = if p.is_light {
         Color32::from_rgb(0xD8, 0xD4, 0xCA)
     } else {
-        Color32::from_rgb(0x7C, 0x87, 0x94)
+        Color32::from_rgb(0x82, 0x8D, 0x9A)
     };
     let dark = if p.is_light {
         Color32::from_rgb(0x7A, 0x82, 0x8E)
@@ -566,34 +556,32 @@ fn paint_mini_board(
     true
 }
 
-/// Paints a pixel-aligned Opening Eval Bleed row so columns never drift or collapse.
 fn paint_bleed_row(
     ui: &mut Ui,
     row: &crate::models::OpeningBleedRow,
     table_w: f32,
     p: Palette,
 ) {
-    let (rect, _) = ui.allocate_exact_size(vec2(table_w, 30.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(table_w, 38.0), Sense::hover());
     let painter = ui.painter_at(rect);
     let cy = rect.center().y;
 
-    let x_side = rect.left() + 8.0;
-    let x_eco = rect.left() + 34.0;
-    let x_name = rect.left() + 76.0;
-    let x_blunder = rect.right() - 4.0;
-    let x_eval = rect.right() - 68.0;
-    let x_wdl = rect.right() - 134.0;
-    let max_name_w = (x_wdl - 48.0 - x_name).max(60.0);
+    let x_side = rect.left() + 10.0;
+    let x_eco = rect.left() + 42.0;
+    let x_name = rect.left() + 94.0;
+    let x_blunder = rect.right() - 6.0;
+    let x_eval = rect.right() - 96.0;
+    let x_wdl = rect.right() - 184.0;
+    let max_name_w = (x_wdl - 64.0 - x_name).max(120.0);
 
-    // Minimalist side indicator dot (hollow/stone for White, solid ink for Black)
     let is_w = row.color == "white";
     if is_w {
-        painter.circle_filled(pos2(x_side, cy), 4.5, Color32::from_rgb(0xF3, 0xF1, 0xEC));
-        painter.circle_stroke(pos2(x_side, cy), 4.5, Stroke::new(1.0, p.text_muted));
+        painter.circle_filled(pos2(x_side, cy), 5.0, Color32::from_rgb(0xF3, 0xF1, 0xEC));
+        painter.circle_stroke(pos2(x_side, cy), 5.0, Stroke::new(1.0, p.text_muted));
     } else {
-        painter.circle_filled(pos2(x_side, cy), 4.5, Color32::from_rgb(0x22, 0x26, 0x30));
+        painter.circle_filled(pos2(x_side, cy), 5.0, Color32::from_rgb(0x22, 0x26, 0x30));
         if !p.is_light {
-            painter.circle_stroke(pos2(x_side, cy), 4.5, Stroke::new(1.0, p.text_muted));
+            painter.circle_stroke(pos2(x_side, cy), 5.0, Stroke::new(1.0, p.text_muted));
         }
     }
 
@@ -601,12 +589,11 @@ fn paint_bleed_row(
         pos2(x_eco, cy),
         Align2::LEFT_CENTER,
         &row.eco,
-        FontId::monospace(11.5),
+        FontId::monospace(12.5),
         p.text_muted,
     );
 
-    // Truncate opening name cleanly to fit exact column width
-    let approx_chars = ((max_name_w / 6.8) as usize).max(10);
+    let approx_chars = ((max_name_w / 7.2) as usize).max(14);
     let name_disp = if row.opening_name.chars().count() > approx_chars {
         let mut s: String = row
             .opening_name
@@ -622,7 +609,7 @@ fn paint_bleed_row(
         pos2(x_name, cy),
         Align2::LEFT_CENTER,
         name_disp,
-        FontId::proportional(12.5),
+        FontId::proportional(13.5),
         p.text_primary,
     );
 
@@ -630,7 +617,7 @@ fn paint_bleed_row(
         pos2(x_wdl, cy),
         Align2::RIGHT_CENTER,
         format!("{}/{}/{}", row.wins, row.draws, row.losses),
-        FontId::monospace(11.5),
+        FontId::monospace(12.5),
         p.text_secondary,
     );
 
@@ -646,7 +633,7 @@ fn paint_bleed_row(
         pos2(x_eval, cy),
         Align2::RIGHT_CENTER,
         format!("{:+.2}", ev_pawns),
-        FontId::monospace(12.0),
+        FontId::monospace(13.0),
         ev_col,
     );
 
@@ -659,11 +646,10 @@ fn paint_bleed_row(
         pos2(x_blunder, cy),
         Align2::RIGHT_CENTER,
         format!("{:.1}%", row.blunder_rate_pct),
-        FontId::monospace(11.5),
+        FontId::monospace(12.5),
         bl_col,
     );
 
-    // Subtle hairline separator
     painter.line_segment(
         [
             pos2(rect.left(), rect.bottom()),
@@ -674,7 +660,7 @@ fn paint_bleed_row(
 }
 
 // ============================================================================
-// Main View Entrypoint
+// Main View Entrypoint (Large 1-2 Card Showcase Rows, Cleanly Scrollable)
 // ============================================================================
 
 pub fn render_diagnostics_view(
@@ -687,18 +673,16 @@ pub fn render_diagnostics_view(
     let mut actions = DiagnosticsActions::default();
     let p = palette(ui.ctx());
 
-    // ------------------------------------------------------------------------
-    // Sleek, calm top filter strip directly on canvas (zero card box/border)
-    // ------------------------------------------------------------------------
-    ui.add_space(2.0);
+    // Calm top filter strip directly on canvas (zero box/border)
+    ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
         let prev_player = st.player_filter.clone();
         let prev_color = st.color_filter.clone();
         let prev_tc = st.time_class_filter.clone();
 
-        ui.label(display_text("Insights", 20.0).color(p.text_primary).strong());
-        ui.add_space(10.0);
+        ui.label(display_text("Insights", 24.0).color(p.text_primary).strong());
+        ui.add_space(12.0);
 
         let p_label = if !st.player_filter.is_empty() {
             st.player_filter.as_str()
@@ -729,7 +713,7 @@ pub fn render_diagnostics_view(
             });
 
         egui::ComboBox::from_id_salt("diag_color")
-            .width(82.0)
+            .width(86.0)
             .selected_text(match st.color_filter.as_str() {
                 "white" => "White",
                 "black" => "Black",
@@ -742,7 +726,7 @@ pub fn render_diagnostics_view(
             });
 
         egui::ComboBox::from_id_salt("diag_tc")
-            .width(86.0)
+            .width(92.0)
             .selected_text(match st.time_class_filter.as_str() {
                 "bullet" => "Bullet",
                 "blitz" => "Blitz",
@@ -764,7 +748,7 @@ pub fn render_diagnostics_view(
 
         let refresh_resp = ui
             .add(
-                egui::Button::new(RichText::new("Refresh").color(p.text_secondary).size(12.0))
+                egui::Button::new(RichText::new("Refresh").color(p.text_secondary).size(12.5))
                     .frame(false),
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -790,7 +774,7 @@ pub fn render_diagnostics_view(
                     actions.start_batch = Some((st.batch_mode, st.batch_limit));
                 }
                 egui::ComboBox::from_id_salt("diag_batch_lim")
-                    .width(64.0)
+                    .width(66.0)
                     .selected_text(if st.batch_limit >= 500 {
                         "All".to_string()
                     } else {
@@ -803,29 +787,27 @@ pub fn render_diagnostics_view(
                         ui.selectable_value(&mut st.batch_limit, 500, "All");
                     });
                 egui::ComboBox::from_id_salt("diag_batch_mode")
-                    .width(82.0)
+                    .width(84.0)
                     .selected_text(st.batch_mode.label())
                     .show_ui(ui, |ui| {
                         for m in [ReviewMode::Ultra, ReviewMode::Fast, ReviewMode::Strong] {
                             ui.selectable_value(&mut st.batch_mode, m, m.label());
                         }
                     });
-                // Quiet inline completion note (no giant stuck banner)
                 if batch.done > 0 {
                     let note = if batch.cancelled {
                         format!("Stopped {}/{}", batch.done, batch.total)
                     } else {
                         format!("{}/{} reviewed", batch.done, batch.total)
                     };
-                    ui.label(RichText::new(note).color(p.text_muted).size(11.0));
+                    ui.label(RichText::new(note).color(p.text_muted).size(11.5));
                 }
             }
         });
     });
 
-    // Live slim progress bar ONLY while a batch is actively running
     if batch.running {
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         let frac = if batch.total > 0 {
             (batch.done as f32 + (batch.current_ply_pct as f32 / 100.0)) / batch.total as f32
         } else {
@@ -841,16 +823,16 @@ pub fn render_diagnostics_view(
         ui.add(egui::ProgressBar::new(frac.clamp(0.0, 1.0)).text(status));
     }
 
-    ui.add_space(10.0);
+    ui.add_space(12.0);
     draw_hairline(ui, ui.available_width(), p);
-    ui.add_space(14.0);
+    ui.add_space(18.0);
 
     let Some(ref data) = st.data else {
-        ui.label(RichText::new("Loading diagnostics...").color(p.text_muted));
+        ui.label(RichText::new("Loading insights...").color(p.text_muted));
         return actions;
     };
 
-    let gutter = 16.0_f32;
+    let gutter = 20.0_f32;
 
     egui::ScrollArea::vertical()
         .id_salt("diag_scroll")
@@ -859,10 +841,10 @@ pub fn render_diagnostics_view(
             let avail_w = ui.available_width().max(760.0);
 
             // ================================================================
-            // ROW 1: HERO PERFORMANCE BAND (Asymmetric 62% Hero | 38% Plan)
+            // ROW 1 (2 Large Cards): Hero Performance (60%) | Today's Plan (40%)
             // ================================================================
-            let r1_w = row_col_widths(avail_w, &[1.62, 1.0], gutter);
-            let r1_min_h = 184.0_f32;
+            let r1_w = row_col_widths(avail_w, &[1.55, 1.0], gutter);
+            let r1_min_h = 224.0_f32;
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gutter;
 
@@ -895,7 +877,6 @@ pub fn render_diagnostics_view(
                                 data.overview.black_acpl,
                             );
 
-                            // Top metadata line
                             ui.horizontal(|ui| {
                                 card_kicker(ui, p, "PERFORMANCE OVERVIEW");
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -910,44 +891,43 @@ pub fn render_diagnostics_view(
                                         ))
                                         .monospace()
                                         .color(p.text_secondary)
-                                        .size(11.5),
+                                        .size(12.5),
                                     );
                                 });
                             });
-                            ui.add_space(14.0);
+                            ui.add_space(18.0);
 
-                            // Hero focal row: Reviewed Ring + Oversized Accuracy + 3 Clean KPIs
                             ui.horizontal(|ui| {
                                 paint_editorial_ring(
                                     ui,
-                                    82.0,
+                                    98.0,
                                     rev_frac,
-                                    6.5,
+                                    7.5,
                                     p.accent,
                                     &format!("{:.0}%", (rev_frac * 100.0).round()),
                                     "reviewed",
                                     p,
                                 );
-                                ui.add_space(22.0);
+                                ui.add_space(26.0);
                                 ui.vertical(|ui| {
                                     ui.label(
-                                        display_text(format!("{:.1}%", overall_acc), 40.0)
+                                        display_text(format!("{:.1}%", overall_acc), 48.0)
                                             .color(p.text_primary)
                                             .strong(),
                                     );
                                     ui.label(
                                         RichText::new("Average accuracy")
                                             .color(p.text_muted)
-                                            .size(11.5),
+                                            .size(12.5),
                                     );
                                 });
-                                ui.add_space(28.0);
+                                ui.add_space(32.0);
 
                                 ui.columns(3, |cols| {
                                     cols[0].vertical(|ui| {
-                                        ui.add_space(4.0);
+                                        ui.add_space(6.0);
                                         ui.label(
-                                            display_text(format!("{:.0}%", wr), 26.0)
+                                            display_text(format!("{:.0}%", wr), 32.0)
                                                 .color(if wr >= 50.0 {
                                                     p.green
                                                 } else {
@@ -958,31 +938,31 @@ pub fn render_diagnostics_view(
                                         ui.label(
                                             RichText::new("Win rate")
                                                 .color(p.text_muted)
-                                                .size(11.0),
+                                                .size(12.0),
                                         );
                                     });
                                     cols[1].vertical(|ui| {
-                                        ui.add_space(4.0);
+                                        ui.add_space(6.0);
                                         ui.label(
-                                            display_text(format!("{:.1}", avg_acpl), 26.0)
+                                            display_text(format!("{:.1}", avg_acpl), 32.0)
                                                 .color(p.text_primary)
                                                 .strong(),
                                         );
                                         ui.label(
                                             RichText::new("Avg ACPL")
                                                 .color(p.text_muted)
-                                                .size(11.0),
+                                                .size(12.0),
                                         );
                                     });
                                     cols[2].vertical(|ui| {
-                                        ui.add_space(4.0);
+                                        ui.add_space(6.0);
                                         ui.label(
                                             display_text(
                                                 format!(
                                                     "{:.2}",
                                                     data.overview.avg_blunders_per_game
                                                 ),
-                                                26.0,
+                                                32.0,
                                             )
                                             .color(if data.overview.avg_blunders_per_game >= 1.5 {
                                                 p.accent
@@ -994,17 +974,16 @@ pub fn render_diagnostics_view(
                                         ui.label(
                                             RichText::new("Blunders / game")
                                                 .color(p.text_muted)
-                                                .size(11.0),
+                                                .size(12.0),
                                         );
                                     });
                                 });
                             });
 
-                            ui.add_space(16.0);
+                            ui.add_space(22.0);
                             draw_hairline(ui, ui.available_width(), p);
-                            ui.add_space(12.0);
+                            ui.add_space(16.0);
 
-                            // White vs Black accuracy comparison strip (full width, balanced)
                             ui.columns(2, |cols| {
                                 render_side_accuracy_strip(
                                     &mut cols[0],
@@ -1045,17 +1024,17 @@ pub fn render_diagnostics_view(
                                             } else {
                                                 p.text_muted
                                             })
-                                            .size(11.5)
+                                            .size(12.5)
                                             .strong(),
                                     );
                                     if data.activity.streak > 0 {
                                         let (dr, _) =
-                                            ui.allocate_exact_size(vec2(8.0, 12.0), Sense::hover());
-                                        ui.painter().circle_filled(dr.center(), 3.2, p.accent);
+                                            ui.allocate_exact_size(vec2(10.0, 14.0), Sense::hover());
+                                        ui.painter().circle_filled(dr.center(), 3.8, p.accent);
                                     }
                                 });
                             });
-                            ui.add_space(16.0);
+                            ui.add_space(22.0);
 
                             ui.columns(3, |cols| {
                                 cols[0].vertical(|ui| {
@@ -1064,7 +1043,7 @@ pub fn render_diagnostics_view(
                                             egui::Button::new(
                                                 display_text(
                                                     format!("{}", data.activity.due_drills),
-                                                    30.0,
+                                                    38.0,
                                                 )
                                                 .color(p.text_primary)
                                                 .strong(),
@@ -1079,7 +1058,7 @@ pub fn render_diagnostics_view(
                                     ui.label(
                                         RichText::new("Due drills ->")
                                             .color(p.accent)
-                                            .size(11.0),
+                                            .size(12.0),
                                     );
                                 });
                                 cols[1].vertical(|ui| {
@@ -1091,7 +1070,7 @@ pub fn render_diagnostics_view(
                                                         "{}",
                                                         data.activity.due_repertoire_nodes
                                                     ),
-                                                    30.0,
+                                                    38.0,
                                                 )
                                                 .color(p.text_primary)
                                                 .strong(),
@@ -1106,14 +1085,14 @@ pub fn render_diagnostics_view(
                                     ui.label(
                                         RichText::new("Repertoire ->")
                                             .color(p.text_secondary)
-                                            .size(11.0),
+                                            .size(12.0),
                                     );
                                 });
                                 cols[2].vertical(|ui| {
                                     ui.label(
                                         display_text(
                                             format!("{}", data.overview.unreviewed_games),
-                                            30.0,
+                                            38.0,
                                         )
                                         .color(p.text_secondary)
                                         .strong(),
@@ -1121,14 +1100,14 @@ pub fn render_diagnostics_view(
                                     ui.label(
                                         RichText::new("Unreviewed")
                                             .color(p.text_muted)
-                                            .size(11.0),
+                                            .size(12.0),
                                     );
                                 });
                             });
 
-                            ui.add_space(20.0);
+                            ui.add_space(26.0);
                             draw_hairline(ui, ui.available_width(), p);
-                            ui.add_space(12.0);
+                            ui.add_space(16.0);
                             paint_seven_day_strip(ui, &data.activity.days, p);
                         });
                     },
@@ -1138,97 +1117,85 @@ pub fn render_diagnostics_view(
             ui.add_space(gutter);
 
             // ================================================================
-            // ROW 2: DEEP ANALYTICS (Asymmetric 56% Opening Bleed | 44% Phase + Time)
+            // ROW 2 (1 Full-Width Showcase Card): Opening Eval Bleed
             // ================================================================
-            let r2_w = row_col_widths(avail_w, &[1.28, 1.0], gutter);
-            let r2_total_h = 336.0_f32;
+            studio_card(p).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    card_kicker(ui, p, "OPENING EVAL BLEED");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new("Sorted by lowest exit evaluation")
+                                .color(p.text_muted)
+                                .size(12.0),
+                        );
+                    });
+                });
+                ui.add_space(16.0);
+
+                if data.opening_bleed.is_empty() {
+                    ui.label(
+                        RichText::new("No reviewed openings yet.")
+                            .color(p.text_muted)
+                            .size(13.0),
+                    );
+                } else {
+                    let table_w = ui.available_width().max(320.0);
+                    let (hrect, _) = ui.allocate_exact_size(vec2(table_w, 22.0), Sense::hover());
+                    let hp = ui.painter_at(hrect);
+                    let hy = hrect.center().y;
+                    let hfont = FontId::proportional(11.0);
+                    hp.text(pos2(hrect.left() + 42.0, hy), Align2::LEFT_CENTER, "ECO", hfont.clone(), p.text_muted);
+                    hp.text(pos2(hrect.left() + 94.0, hy), Align2::LEFT_CENTER, "OPENING", hfont.clone(), p.text_muted);
+                    hp.text(pos2(hrect.right() - 184.0, hy), Align2::RIGHT_CENTER, "W/D/L", hfont.clone(), p.text_muted);
+                    hp.text(pos2(hrect.right() - 96.0, hy), Align2::RIGHT_CENTER, "EXIT EVAL", hfont.clone(), p.text_muted);
+                    hp.text(pos2(hrect.right() - 6.0, hy), Align2::RIGHT_CENTER, "BLUNDER %", hfont, p.text_muted);
+                    hp.line_segment(
+                        [pos2(hrect.left(), hrect.bottom()), pos2(hrect.right(), hrect.bottom())],
+                        Stroke::new(1.0, hairline_color(p)),
+                    );
+
+                    for row in data.opening_bleed.iter().take(10) {
+                        paint_bleed_row(ui, row, table_w, p);
+                    }
+                }
+            });
+
+            ui.add_space(gutter);
+
+            // ================================================================
+            // ROW 3 (2 Large Cards, 50% / 50%): Phase Accuracy | Time Pressure
+            // ================================================================
+            let r3_w = row_col_widths(avail_w, &[1.0, 1.0], gutter);
+            let r3_min_h = 280.0_f32;
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gutter;
 
-                // 2A. Opening Eval Bleed (Spacious, pixel-aligned editorial table)
+                // 3A. Phase Accuracy
                 ui.allocate_ui_with_layout(
-                    vec2(r2_w[0], 0.0),
+                    vec2(r3_w[0], 0.0),
                     Layout::top_down(Align::Min),
                     |ui| {
                         studio_card(p).show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
-                            ui.set_min_height(r2_total_h);
-                            ui.horizontal(|ui| {
-                                card_kicker(ui, p, "OPENING EVAL BLEED");
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.label(
-                                        RichText::new("Sorted by lowest exit evaluation")
-                                            .color(p.text_muted)
-                                            .size(11.0),
-                                    );
-                                });
-                            });
-                            ui.add_space(12.0);
-
-                            if data.opening_bleed.is_empty() {
-                                ui.label(
-                                    RichText::new("No reviewed openings yet.")
-                                        .color(p.text_muted)
-                                        .size(12.5),
-                                );
-                            } else {
-                                let table_w = ui.available_width().max(260.0);
-                                // Exact header coordinates matching paint_bleed_row
-                                let (hrect, _) =
-                                    ui.allocate_exact_size(vec2(table_w, 18.0), Sense::hover());
-                                let hp = ui.painter_at(hrect);
-                                let hy = hrect.center().y;
-                                let hfont = FontId::proportional(10.5);
-                                hp.text(pos2(hrect.left() + 34.0, hy), Align2::LEFT_CENTER, "ECO", hfont.clone(), p.text_muted);
-                                hp.text(pos2(hrect.left() + 76.0, hy), Align2::LEFT_CENTER, "OPENING", hfont.clone(), p.text_muted);
-                                hp.text(pos2(hrect.right() - 134.0, hy), Align2::RIGHT_CENTER, "W/D/L", hfont.clone(), p.text_muted);
-                                hp.text(pos2(hrect.right() - 68.0, hy), Align2::RIGHT_CENTER, "EXIT", hfont.clone(), p.text_muted);
-                                hp.text(pos2(hrect.right() - 4.0, hy), Align2::RIGHT_CENTER, "BLUNDER", hfont, p.text_muted);
-                                hp.line_segment(
-                                    [pos2(hrect.left(), hrect.bottom()), pos2(hrect.right(), hrect.bottom())],
-                                    Stroke::new(1.0, hairline_color(p)),
-                                );
-
-                                egui::ScrollArea::vertical()
-                                    .id_salt("diag_bleed_scroll")
-                                    .max_height(r2_total_h - 56.0)
-                                    .auto_shrink([false, false])
-                                    .show(ui, |ui| {
-                                        let row_w = ui.available_width().max(260.0);
-                                        for row in data.opening_bleed.iter().take(12) {
-                                            paint_bleed_row(ui, row, row_w, p);
-                                        }
-                                    });
-                            }
-                        });
-                    },
-                );
-
-                // 2B. Stacked Right Column: Phase Accuracy + Time Pressure
-                ui.allocate_ui_with_layout(
-                    vec2(r2_w[1], 0.0),
-                    Layout::top_down(Align::Min),
-                    |ui| {
-                        // Top sub-card: Phase Accuracy
-                        studio_card(p).show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
+                            ui.set_min_height(r3_min_h);
                             ui.horizontal(|ui| {
                                 card_kicker(ui, p, "PHASE ACCURACY");
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     ui.label(
                                         RichText::new("Black")
                                             .color(secondary_bar_ink(p))
-                                            .size(10.5),
+                                            .size(11.5),
                                     );
                                     ui.label(
                                         RichText::new("White")
                                             .color(p.text_primary)
-                                            .size(10.5)
+                                            .size(11.5)
                                             .strong(),
                                     );
                                 });
                             });
-                            ui.add_space(10.0);
+                            ui.add_space(18.0);
 
                             let w_arr = [
                                 data.phase_accuracy.white.opening,
@@ -1242,8 +1209,8 @@ pub fn render_diagnostics_view(
                             ];
 
                             ui.horizontal(|ui| {
-                                paint_phase_radar(ui, 120.0, w_arr, b_arr, p);
-                                ui.add_space(14.0);
+                                paint_phase_radar(ui, 180.0, w_arr, b_arr, p);
+                                ui.add_space(22.0);
                                 ui.vertical(|ui| {
                                     for (name, wv, bv) in [
                                         ("Opening", w_arr[0], b_arr[0]),
@@ -1254,7 +1221,7 @@ pub fn render_diagnostics_view(
                                             ui.label(
                                                 RichText::new(name)
                                                     .color(p.text_primary)
-                                                    .size(12.0)
+                                                    .size(13.5)
                                                     .strong(),
                                             );
                                             ui.with_layout(
@@ -1267,12 +1234,12 @@ pub fn render_diagnostics_view(
                                                         )
                                                         .monospace()
                                                         .color(secondary_bar_ink(p))
-                                                        .size(11.0),
+                                                        .size(12.5),
                                                     );
                                                     ui.label(
                                                         RichText::new("/")
                                                             .color(p.text_muted)
-                                                            .size(10.5),
+                                                            .size(11.5),
                                                     );
                                                     ui.label(
                                                         RichText::new(
@@ -1281,24 +1248,25 @@ pub fn render_diagnostics_view(
                                                         )
                                                         .monospace()
                                                         .color(p.text_primary)
-                                                        .size(11.0)
+                                                        .size(12.5)
                                                         .strong(),
                                                     );
                                                 },
                                             );
                                         });
-                                        let bw = ui.available_width().max(60.0);
+                                        ui.add_space(4.0);
+                                        let bw = ui.available_width().max(80.0);
                                         for (val_opt, col) in
                                             [(wv, p.text_primary), (bv, secondary_bar_ink(p))]
                                         {
                                             let (br, _) = ui.allocate_exact_size(
-                                                vec2(bw, 4.0),
+                                                vec2(bw, 5.5),
                                                 Sense::hover(),
                                             );
                                             let bp = ui.painter_at(br);
                                             bp.rect_filled(
                                                 br,
-                                                CornerRadius::same(2),
+                                                CornerRadius::same(3),
                                                 track_fill(p),
                                             );
                                             if let Some(v) = val_opt {
@@ -1308,30 +1276,35 @@ pub fn render_diagnostics_view(
                                                         Rect::from_min_size(
                                                             br.min,
                                                             vec2(
-                                                                (br.width() * f).max(3.0),
+                                                                (br.width() * f).max(4.0),
                                                                 br.height(),
                                                             ),
                                                         ),
-                                                        CornerRadius::same(2),
+                                                        CornerRadius::same(3),
                                                         col,
                                                     );
                                                 }
                                             }
-                                            ui.add_space(2.0);
+                                            ui.add_space(3.0);
                                         }
-                                        ui.add_space(6.0);
+                                        ui.add_space(12.0);
                                     }
                                 });
                             });
                         });
+                    },
+                );
 
-                        ui.add_space(gutter);
-
-                        // Bottom sub-card: Blunder Rate by Clock & Think Time (2-col side-by-side)
+                // 3B. Blunder Rate by Clock & Think Time
+                ui.allocate_ui_with_layout(
+                    vec2(r3_w[1], 0.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
                         studio_card(p).show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
+                            ui.set_min_height(r3_min_h);
                             card_kicker(ui, p, "BLUNDER RATE BY CLOCK & THINK TIME");
-                            ui.add_space(10.0);
+                            ui.add_space(16.0);
                             ui.columns(2, |cols| {
                                 render_bucket_column(
                                     &mut cols[0],
@@ -1354,29 +1327,29 @@ pub fn render_diagnostics_view(
             ui.add_space(gutter);
 
             // ================================================================
-            // ROW 3: ACTIONABLE REVIEW & PATTERNS (3 Balanced Editorial Cards)
+            // ROW 4 (2 Large Cards, 50% / 50%): Worst Time-Trouble | Blown Wins
             // ================================================================
-            let r3_w = row_col_widths(avail_w, &[1.0, 1.05, 1.0], gutter);
-            let r3_min_h = 244.0_f32;
+            let r4_w = row_col_widths(avail_w, &[1.0, 1.0], gutter);
+            let r4_min_h = 300.0_f32;
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gutter;
 
-                // 3A. Worst Time-Trouble Moves (< 60s)
+                // 4A. Worst Time-Trouble Moves (< 60s)
                 ui.allocate_ui_with_layout(
-                    vec2(r3_w[0], 0.0),
+                    vec2(r4_w[0], 0.0),
                     Layout::top_down(Align::Min),
                     |ui| {
                         studio_card(p).show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
-                            ui.set_min_height(r3_min_h);
+                            ui.set_min_height(r4_min_h);
                             card_kicker(ui, p, "WORST TIME-TROUBLE MOVES (< 60S)");
-                            ui.add_space(12.0);
+                            ui.add_space(16.0);
 
                             if data.time_trouble.worst_moves.is_empty() {
                                 ui.label(
                                     RichText::new("No time-trouble blunders in this filter.")
                                         .color(p.text_muted)
-                                        .size(12.5),
+                                        .size(13.0),
                                 );
                             } else {
                                 let first = &data.time_trouble.worst_moves[0];
@@ -1388,18 +1361,18 @@ pub fn render_diagnostics_view(
                                 ui.horizontal_top(|ui| {
                                     let _ = paint_mini_board(
                                         ui,
-                                        104.0,
+                                        144.0,
                                         &first.fen_before,
                                         orient,
                                         pieces,
                                         p,
                                     );
-                                    ui.add_space(14.0);
+                                    ui.add_space(18.0);
                                     ui.vertical(|ui| {
                                         ui.label(
                                             display_text(
                                                 format!("{}. {}", first.move_number, first.san),
-                                                20.0,
+                                                26.0,
                                             )
                                             .color(p.text_primary)
                                             .strong(),
@@ -1407,9 +1380,9 @@ pub fn render_diagnostics_view(
                                         ui.label(
                                             RichText::new(format!("vs {}", first.opponent))
                                                 .color(p.text_secondary)
-                                                .size(12.0),
+                                                .size(13.5),
                                         );
-                                        ui.add_space(4.0);
+                                        ui.add_space(6.0);
                                         ui.label(
                                             RichText::new(format!(
                                                 "{:.0}s left  |  -{:.0}% win",
@@ -1417,22 +1390,22 @@ pub fn render_diagnostics_view(
                                             ))
                                             .monospace()
                                             .color(p.accent)
-                                            .size(11.5)
+                                            .size(13.0)
                                             .strong(),
                                         );
-                                        ui.add_space(4.0);
+                                        ui.add_space(6.0);
                                         ui.label(
                                             RichText::new(&first.headline)
                                                 .color(p.text_secondary)
-                                                .size(11.5),
+                                                .size(13.0),
                                         );
-                                        ui.add_space(6.0);
+                                        ui.add_space(10.0);
                                         if ui
                                             .add(
                                                 egui::Button::new(
                                                     RichText::new("Inspect move ->")
                                                         .color(p.accent)
-                                                        .size(11.5)
+                                                        .size(12.5)
                                                         .strong(),
                                                 )
                                                 .frame(false),
@@ -1446,10 +1419,10 @@ pub fn render_diagnostics_view(
                                 });
 
                                 if data.time_trouble.worst_moves.len() > 1 {
-                                    ui.add_space(12.0);
+                                    ui.add_space(16.0);
                                     draw_hairline(ui, ui.available_width(), p);
-                                    ui.add_space(6.0);
-                                    for m in data.time_trouble.worst_moves.iter().skip(1).take(3) {
+                                    ui.add_space(10.0);
+                                    for m in data.time_trouble.worst_moves.iter().skip(1).take(4) {
                                         ui.horizontal(|ui| {
                                             let left_lbl = format!(
                                                 "{}. {} vs {}",
@@ -1460,7 +1433,7 @@ pub fn render_diagnostics_view(
                                                     egui::Button::new(
                                                         RichText::new(left_lbl)
                                                             .color(p.text_primary)
-                                                            .size(12.0),
+                                                            .size(13.0),
                                                     )
                                                     .frame(false),
                                                 )
@@ -1474,17 +1447,17 @@ pub fn render_diagnostics_view(
                                                 |ui| {
                                                     ui.label(
                                                         RichText::new(format!(
-                                                            "{:.0}s  -{:.0}%",
+                                                            "{:.0}s left  |  -{:.0}%",
                                                             m.clock_seconds, m.win_loss
                                                         ))
                                                         .monospace()
                                                         .color(p.accent)
-                                                        .size(11.0),
+                                                        .size(12.0),
                                                     );
                                                 },
                                             );
                                         });
-                                        ui.add_space(2.0);
+                                        ui.add_space(4.0);
                                     }
                                 }
                             }
@@ -1492,247 +1465,219 @@ pub fn render_diagnostics_view(
                     },
                 );
 
-                // 3B. Blown Winning Positions (>= 80% Win Chance)
+                // 4B. Blown Winning Positions (>= 80% Win Chance)
                 ui.allocate_ui_with_layout(
-                    vec2(r3_w[1], 0.0),
+                    vec2(r4_w[1], 0.0),
                     Layout::top_down(Align::Min),
                     |ui| {
                         studio_card(p).show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
-                            ui.set_min_height(r3_min_h);
+                            ui.set_min_height(r4_min_h);
                             card_kicker(ui, p, "BLOWN WINNING POSITIONS (>= 80%)");
-                            ui.add_space(10.0);
+                            ui.add_space(14.0);
 
                             if data.blown_wins.is_empty() {
                                 ui.label(
                                     RichText::new("No blown wins recorded for this filter.")
                                         .color(p.text_muted)
-                                        .size(12.5),
+                                        .size(13.0),
                                 );
                             } else {
-                                egui::ScrollArea::vertical()
-                                    .id_salt("diag_blown_scroll")
-                                    .max_height(r3_min_h - 36.0)
-                                    .auto_shrink([false, false])
-                                    .show(ui, |ui| {
-                                        let items: Vec<_> =
-                                            data.blown_wins.iter().take(4).collect();
-                                        for (idx, bw) in items.iter().enumerate() {
-                                            ui.horizontal(|ui| {
-                                                let left_w =
-                                                    (ui.available_width() - 104.0).max(120.0);
-                                                ui.allocate_ui_with_layout(
-                                                    vec2(left_w, 0.0),
-                                                    Layout::top_down(Align::Min),
-                                                    |ui| {
-                                                        ui.label(
-                                                            RichText::new(format!(
-                                                                "vs {} ({}, {})",
-                                                                bw.opponent, bw.color, bw.result
-                                                            ))
-                                                            .color(p.text_primary)
-                                                            .size(12.5)
-                                                            .strong(),
-                                                        );
-                                                        ui.label(
-                                                            RichText::new(format!(
-                                                                "Peak {:.0}% -> {} (-{:.0}%)",
-                                                                bw.peak_win_pct,
-                                                                bw.slip_san,
-                                                                bw.slip_win_loss
-                                                            ))
-                                                            .monospace()
-                                                            .color(p.text_secondary)
-                                                            .size(11.0),
-                                                        );
-                                                        ui.add_space(4.0);
-                                                        ui.horizontal(|ui| {
-                                                            ui.spacing_mut().item_spacing.x = 10.0;
-                                                            if ui
-                                                                .add(
-                                                                    egui::Button::new(
-                                                                        RichText::new("Inspect")
-                                                                            .color(p.text_primary)
-                                                                            .size(11.5)
-                                                                            .strong(),
-                                                                    )
-                                                                    .fill(subtle_fill(p))
-                                                                    .stroke(Stroke::NONE)
-                                                                    .corner_radius(
-                                                                        CornerRadius::same(6),
-                                                                    ),
-                                                                )
-                                                                .on_hover_cursor(
-                                                                    egui::CursorIcon::PointingHand,
-                                                                )
-                                                                .clicked()
-                                                            {
-                                                                actions.inspect_move = Some((
-                                                                    bw.game_id,
-                                                                    bw.slip_ply,
-                                                                ));
-                                                            }
-                                                            if ui
-                                                                .add(
-                                                                    egui::Button::new(
-                                                                        RichText::new("Spar ->")
-                                                                            .color(p.accent)
-                                                                            .size(11.5)
-                                                                            .strong(),
-                                                                    )
-                                                                    .frame(false),
-                                                                )
-                                                                .on_hover_cursor(
-                                                                    egui::CursorIcon::PointingHand,
-                                                                )
-                                                                .clicked()
-                                                            {
-                                                                let col = if bw.color == "black" {
-                                                                    Color::Black
-                                                                } else {
-                                                                    Color::White
-                                                                };
-                                                                actions.spar_blown_win = Some((
-                                                                    bw.fen_at_peak.clone(),
-                                                                    format!(
-                                                                        "vs {} ({:.0}% peak)",
-                                                                        bw.opponent,
-                                                                        bw.peak_win_pct
-                                                                    ),
-                                                                    col,
-                                                                ));
-                                                            }
-                                                        });
-                                                    },
-                                                );
-                                                ui.with_layout(
-                                                    Layout::right_to_left(Align::Center),
-                                                    |ui| {
-                                                        paint_blown_win_sparkline(
-                                                            ui,
-                                                            vec2(96.0, 50.0),
-                                                            bw.peak_win_pct,
-                                                            bw.slip_win_loss,
-                                                            &bw.outcome,
-                                                            p,
-                                                        );
-                                                    },
-                                                );
-                                            });
-                                            if idx + 1 < items.len() {
-                                                ui.add_space(8.0);
-                                                draw_hairline(ui, ui.available_width(), p);
-                                                ui.add_space(8.0);
-                                            }
-                                        }
-                                    });
-                            }
-                        });
-                    },
-                );
-
-                // 3C. Recurring Tactical Themes
-                ui.allocate_ui_with_layout(
-                    vec2(r3_w[2], 0.0),
-                    Layout::top_down(Align::Min),
-                    |ui| {
-                        studio_card(p).show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            ui.set_min_height(r3_min_h);
-                            card_kicker(ui, p, "RECURRING TACTICAL THEMES");
-                            ui.add_space(10.0);
-
-                            if data.tactical_themes.is_empty() {
-                                ui.label(
-                                    RichText::new("No tactical motif data yet.")
-                                        .color(p.text_muted)
-                                        .size(12.5),
-                                );
-                            } else {
-                                egui::ScrollArea::vertical()
-                                    .id_salt("diag_themes_scroll")
-                                    .max_height(r3_min_h - 36.0)
-                                    .auto_shrink([false, false])
-                                    .show(ui, |ui| {
-                                        let themes: Vec<_> =
-                                            data.tactical_themes.iter().take(5).collect();
-                                        for (idx, theme) in themes.iter().enumerate() {
-                                            let dot_col = theme_dot_color(&theme.tag, p);
-                                            ui.horizontal(|ui| {
-                                                let (dr, _) = ui.allocate_exact_size(
-                                                    vec2(8.0, 14.0),
-                                                    Sense::hover(),
-                                                );
-                                                ui.painter()
-                                                    .circle_filled(dr.center(), 3.2, dot_col);
+                                let items: Vec<_> = data.blown_wins.iter().take(4).collect();
+                                for (idx, bw) in items.iter().enumerate() {
+                                    ui.horizontal(|ui| {
+                                        let left_w = (ui.available_width() - 150.0).max(150.0);
+                                        ui.allocate_ui_with_layout(
+                                            vec2(left_w, 0.0),
+                                            Layout::top_down(Align::Min),
+                                            |ui| {
                                                 ui.label(
-                                                    RichText::new(format_theme_label(&theme.tag))
-                                                        .color(p.text_primary)
-                                                        .size(12.5)
-                                                        .strong(),
+                                                    RichText::new(format!(
+                                                        "vs {} ({}, {})",
+                                                        bw.opponent, bw.color, bw.result
+                                                    ))
+                                                    .color(p.text_primary)
+                                                    .size(13.5)
+                                                    .strong(),
                                                 );
-                                                ui.with_layout(
-                                                    Layout::right_to_left(Align::Center),
-                                                    |ui| {
-                                                        ui.label(
-                                                            RichText::new(format!(
-                                                                "{}x  |  -{:.1}%",
-                                                                theme.count, theme.avg_win_loss
-                                                            ))
-                                                            .monospace()
-                                                            .color(p.text_secondary)
-                                                            .size(11.0),
-                                                        );
-                                                    },
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "Peak {:.0}% -> {} (-{:.0}%)",
+                                                        bw.peak_win_pct,
+                                                        bw.slip_san,
+                                                        bw.slip_win_loss
+                                                    ))
+                                                    .monospace()
+                                                    .color(p.text_secondary)
+                                                    .size(12.0),
                                                 );
-                                            });
-                                            ui.add_space(4.0);
-                                            ui.horizontal_wrapped(|ui| {
-                                                ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-                                                for ex in &theme.examples {
-                                                    let lbl = format!(
-                                                        "{}. {} (-{:.0}%)",
-                                                        ex.move_number, ex.san, ex.win_loss
-                                                    );
-                                                    let chip = egui::Button::new(
-                                                        RichText::new(lbl)
-                                                            .monospace()
-                                                            .color(p.text_secondary)
-                                                            .size(11.0),
-                                                    )
-                                                    .fill(subtle_fill(p))
-                                                    .stroke(Stroke::NONE)
-                                                    .corner_radius(CornerRadius::same(6));
+                                                ui.add_space(6.0);
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 12.0;
                                                     if ui
-                                                        .add(chip)
+                                                        .add(
+                                                            egui::Button::new(
+                                                                RichText::new("Inspect")
+                                                                    .color(p.text_primary)
+                                                                    .size(12.0)
+                                                                    .strong(),
+                                                            )
+                                                            .fill(subtle_fill(p))
+                                                            .stroke(Stroke::NONE)
+                                                            .corner_radius(CornerRadius::same(7)),
+                                                        )
                                                         .on_hover_cursor(
                                                             egui::CursorIcon::PointingHand,
                                                         )
-                                                        .on_hover_text(format!(
-                                                            "vs {} - {}",
-                                                            ex.opponent, ex.headline
-                                                        ))
                                                         .clicked()
                                                     {
                                                         actions.inspect_move =
-                                                            Some((ex.game_id, ex.ply));
+                                                            Some((bw.game_id, bw.slip_ply));
                                                     }
-                                                }
-                                            });
-                                            if idx + 1 < themes.len() {
-                                                ui.add_space(8.0);
-                                                draw_hairline(ui, ui.available_width(), p);
-                                                ui.add_space(8.0);
-                                            }
-                                        }
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                RichText::new("Spar ->")
+                                                                    .color(p.accent)
+                                                                    .size(12.0)
+                                                                    .strong(),
+                                                            )
+                                                            .frame(false),
+                                                        )
+                                                        .on_hover_cursor(
+                                                            egui::CursorIcon::PointingHand,
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        let col = if bw.color == "black" {
+                                                            Color::Black
+                                                        } else {
+                                                            Color::White
+                                                        };
+                                                        actions.spar_blown_win = Some((
+                                                            bw.fen_at_peak.clone(),
+                                                            format!(
+                                                                "vs {} ({:.0}% peak)",
+                                                                bw.opponent, bw.peak_win_pct
+                                                            ),
+                                                            col,
+                                                        ));
+                                                    }
+                                                });
+                                            },
+                                        );
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                paint_blown_win_sparkline(
+                                                    ui,
+                                                    vec2(138.0, 64.0),
+                                                    bw.peak_win_pct,
+                                                    bw.slip_win_loss,
+                                                    &bw.outcome,
+                                                    p,
+                                                );
+                                            },
+                                        );
                                     });
+                                    if idx + 1 < items.len() {
+                                        ui.add_space(10.0);
+                                        draw_hairline(ui, ui.available_width(), p);
+                                        ui.add_space(10.0);
+                                    }
+                                }
                             }
                         });
                     },
                 );
             });
 
-            ui.add_space(16.0);
+            ui.add_space(gutter);
+
+            // ================================================================
+            // ROW 5 (1 Full-Width Showcase Card): Recurring Tactical Themes
+            // ================================================================
+            studio_card(p).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                card_kicker(ui, p, "RECURRING TACTICAL THEMES");
+                ui.add_space(16.0);
+
+                if data.tactical_themes.is_empty() {
+                    ui.label(
+                        RichText::new("No tactical motif data yet.")
+                            .color(p.text_muted)
+                            .size(13.0),
+                    );
+                } else {
+                    let themes: Vec<_> = data.tactical_themes.iter().take(8).collect();
+                    for chunk in themes.chunks(2) {
+                        ui.columns(2, |cols| {
+                            for (ci, theme) in chunk.iter().enumerate() {
+                                cols[ci].vertical(|ui| {
+                                    let dot_col = theme_dot_color(&theme.tag, p);
+                                    ui.horizontal(|ui| {
+                                        let (dr, _) = ui.allocate_exact_size(
+                                            vec2(10.0, 16.0),
+                                            Sense::hover(),
+                                        );
+                                        ui.painter().circle_filled(dr.center(), 3.8, dot_col);
+                                        ui.label(
+                                            RichText::new(format_theme_label(&theme.tag))
+                                                .color(p.text_primary)
+                                                .size(14.5)
+                                                .strong(),
+                                        );
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "{}x  |  avg -{:.1}% win",
+                                                        theme.count, theme.avg_win_loss
+                                                    ))
+                                                    .monospace()
+                                                    .color(p.text_secondary)
+                                                    .size(12.0),
+                                                );
+                                            },
+                                        );
+                                    });
+                                    ui.add_space(8.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+                                        for ex in &theme.examples {
+                                            let lbl = format!(
+                                                "{}. {} vs {} (-{:.0}%)",
+                                                ex.move_number, ex.san, ex.opponent, ex.win_loss
+                                            );
+                                            let chip = egui::Button::new(
+                                                RichText::new(lbl)
+                                                    .monospace()
+                                                    .color(p.text_secondary)
+                                                    .size(11.5),
+                                            )
+                                            .fill(subtle_fill(p))
+                                            .stroke(Stroke::NONE)
+                                            .corner_radius(CornerRadius::same(7));
+                                            if ui
+                                                .add(chip)
+                                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                .on_hover_text(&ex.headline)
+                                                .clicked()
+                                            {
+                                                actions.inspect_move = Some((ex.game_id, ex.ply));
+                                            }
+                                        }
+                                    });
+                                });
+                            }
+                        });
+                        ui.add_space(16.0);
+                    }
+                }
+            });
+
+            ui.add_space(24.0);
         });
 
     actions
@@ -1747,20 +1692,20 @@ fn render_side_accuracy_strip(
 ) {
     ui.vertical(|ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(label).color(p.text_secondary).size(11.5));
+            ui.label(RichText::new(label).color(p.text_secondary).size(12.5));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(
                     RichText::new(format!("{:.1}%", acc))
                         .monospace()
                         .color(p.text_primary)
-                        .size(12.5)
+                        .size(13.5)
                         .strong(),
                 );
             });
         });
-        ui.add_space(4.0);
-        let w = ui.available_width().max(60.0);
-        let (br, _) = ui.allocate_exact_size(vec2(w, 5.0), Sense::hover());
+        ui.add_space(6.0);
+        let w = ui.available_width().max(80.0);
+        let (br, _) = ui.allocate_exact_size(vec2(w, 6.0), Sense::hover());
         let bp = ui.painter_at(br);
         bp.rect_filled(br, CornerRadius::same(3), track_fill(p));
         let f = (acc as f32 / 100.0).clamp(0.0, 1.0);
@@ -1779,18 +1724,18 @@ fn render_bucket_column(ui: &mut Ui, subtitle: &str, buckets: &[ClockBucketRow],
         ui.label(
             RichText::new(subtitle)
                 .color(p.text_muted)
-                .size(9.5)
+                .size(10.5)
                 .strong()
-                .extra_letter_spacing(0.8),
+                .extra_letter_spacing(0.9),
         );
-        ui.add_space(4.0);
+        ui.add_space(8.0);
         let max_rate = buckets
             .iter()
             .map(|b| b.blunder_rate_pct)
             .fold(10.0_f64, f64::max);
         for b in buckets {
             let col = blunder_spike_color(b.blunder_rate_pct, p);
-            paint_compact_bar_row(ui, &b.label, b.blunder_rate_pct, max_rate, col, p);
+            paint_bar_row(ui, &b.label, b.blunder_rate_pct, max_rate, col, p);
         }
     });
 }
@@ -1801,10 +1746,10 @@ mod tests {
 
     #[test]
     fn row_col_widths_match_proportional_budget() {
-        let widths = row_col_widths(1032.0, &[1.62, 1.0], 16.0);
+        let widths = row_col_widths(1020.0, &[1.55, 1.0], 20.0);
         assert_eq!(widths.len(), 2);
         let sum: f32 = widths.iter().sum();
-        assert!((sum - 1016.0).abs() < 0.01);
+        assert!((sum - 1000.0).abs() < 0.01);
         assert!(widths[0] > widths[1]);
     }
 

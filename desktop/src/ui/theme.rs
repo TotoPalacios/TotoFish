@@ -8,18 +8,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::BoardTheme;
 
-// Editorial Crimson Studio (Pure Obsidian) default palette constants
-pub const BG_BASE: Color32 = Color32::from_rgb(0x05, 0x06, 0x08);
-pub const BG_SURFACE: Color32 = Color32::from_rgb(0x09, 0x0B, 0x0F);
-pub const BG_ELEVATED: Color32 = Color32::from_rgb(0x11, 0x13, 0x19);
-pub const BG_CHART: Color32 = Color32::from_rgb(0x07, 0x08, 0x0C);
-pub const BORDER: Color32 = Color32::from_rgb(0x23, 0x27, 0x31);
-pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(0x16, 0x19, 0x21);
+// Editorial Crimson Studio (River Plate dark obsidian) default palette constants
+pub const BG_BASE: Color32 = Color32::from_rgb(0x09, 0x09, 0x0A);
+pub const BG_SURFACE: Color32 = Color32::from_rgb(0x11, 0x11, 0x11);
+pub const BG_ELEVATED: Color32 = Color32::from_rgb(0x18, 0x18, 0x1B);
+pub const BG_CHART: Color32 = Color32::from_rgb(0x0D, 0x0D, 0x0F);
+pub const BORDER: Color32 = Color32::from_rgb(0x23, 0x25, 0x2B);
+pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(0x1A, 0x1B, 0x20);
 pub const ACCENT_RED: Color32 = Color32::from_rgb(0xE2, 0x21, 0x1C);
 pub const ACCENT_RED_HOVER: Color32 = Color32::from_rgb(0xC9, 0x1B, 0x16);
-pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xF3, 0xF6, 0xFA);
-pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(0x9B, 0xA5, 0xB4);
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x69, 0x73, 0x84);
+pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(0xA1, 0xA8, 0xB6);
+pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x6E, 0x75, 0x84);
 pub const GREEN: Color32 = Color32::from_rgb(0x4A, 0xDE, 0x80);
 pub const AMBER: Color32 = Color32::from_rgb(0xD2, 0x99, 0x22);
 pub const INFO_BLUE: Color32 = Color32::from_rgb(0x58, 0xA6, 0xFF);

@@ -381,6 +381,109 @@ impl Store {
         Ok((saved, true))
     }
 
+    pub fn list_known_external_ids(&self, source: &str) -> Result<std::collections::HashSet<String>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT external_id FROM games WHERE source = ? AND external_id IS NOT NULL AND external_id != ''",
+        )?;
+        let rows = stmt.query_map(params![source], |r| r.get::<_, String>(0))?;
+        let mut set = std::collections::HashSet::new();
+        for r in rows {
+            if let Ok(id) = r {
+                set.insert(id);
+            }
+        }
+        Ok(set)
+    }
+
+    pub fn latest_played_at_ms(&self, source: &str) -> Result<Option<i64>> {
+        let conn = self.lock();
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT MAX(played_at) FROM games WHERE source = ? AND played_at IS NOT NULL",
+                params![source],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        let Some(iso) = raw else {
+            return Ok(None);
+        };
+        Ok(chrono::DateTime::parse_from_rfc3339(&iso)
+            .ok()
+            .map(|dt| dt.timestamp_millis()))
+    }
+
+    /// Inserts parsed games in a single SQLite transaction, skipping duplicates by pgn_hash.
+    pub fn upsert_games_batch(&self, items: &[ParsedGame]) -> Result<(usize, usize, Option<i64>)> {
+        if items.is_empty() {
+            return Ok((0, 0, None));
+        }
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let now = utc_now_iso();
+        let mut imported = 0usize;
+        let mut skipped = 0usize;
+        let mut first_id: Option<i64> = None;
+
+        {
+            let mut check_stmt =
+                tx.prepare_cached("SELECT id FROM games WHERE pgn_hash = ? LIMIT 1")?;
+            let mut insert_stmt = tx.prepare_cached(
+                r#"
+                INSERT INTO games (
+                    source, external_id, pgn_hash, url, played_at,
+                    white_player, black_player, white_elo, black_elo,
+                    result, termination, time_control, time_class, rated,
+                    eco, opening_name, pgn, ply_count, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                "#,
+            )?;
+
+            for item in items {
+                if let Some(existing_id) = check_stmt
+                    .query_row(params![item.pgn_hash], |r| r.get::<_, i64>(0))
+                    .optional()?
+                {
+                    if first_id.is_none() {
+                        first_id = Some(existing_id);
+                    }
+                    skipped += 1;
+                    continue;
+                }
+                insert_stmt.execute(params![
+                    item.source,
+                    item.external_id,
+                    item.pgn_hash,
+                    item.url,
+                    item.played_at,
+                    item.white_player,
+                    item.black_player,
+                    item.white_elo,
+                    item.black_elo,
+                    item.result,
+                    item.termination,
+                    item.time_control,
+                    item.time_class,
+                    if item.rated { 1i32 } else { 0i32 },
+                    item.eco,
+                    item.opening_name,
+                    item.pgn,
+                    item.ply_count as i64,
+                    now,
+                ])?;
+                let id = tx.last_insert_rowid();
+                if first_id.is_none() {
+                    first_id = Some(id);
+                }
+                imported += 1;
+            }
+        }
+
+        tx.commit()?;
+        Ok((imported, skipped, first_id))
+    }
+
     pub fn list_games(&self, source: Option<&str>, search: Option<&str>, limit: usize) -> Result<Vec<GameRecord>> {
         let conn = self.lock();
         let mut clauses: Vec<String> = Vec::new();

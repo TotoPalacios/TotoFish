@@ -578,3 +578,96 @@ fn test_bundled_icon_assets_decode() {
     assert_eq!(&ico[0..4], &[0, 0, 1, 0], "valid ICO magic header");
     assert!(u16::from_le_bytes([ico[4], ico[5]]) >= 5);
 }
+
+#[test]
+fn test_batch_upsert_and_incremental_store_helpers() {
+    use totofish_desktop::models::ParsedGame;
+
+    let store = Store::open_in_memory().unwrap();
+    let sample_pgn = "[Event \"Live Chess\"]\n[Site \"Chess.com\"]\n[Date \"2025.01.01\"]\n[White \"palaci0s\"]\n[Black \"opponent\"]\n[Result \"1-0\"]\n\n1. e4 e5 2. Nf3 Nc6 1-0";
+
+    let mut batch = Vec::new();
+    for i in 0..50_i64 {
+        let mut parsed = parse_pgn_games(sample_pgn, "chesscom").remove(0);
+        parsed.external_id = Some(format!("https://www.chess.com/game/live/{}", 1000 + i));
+        parsed.played_at = Some(format!("2025-01-01T00:{:02}:00+00:00", i % 60));
+        parsed.pgn_hash = format!("batch-test-hash-{}", i);
+        batch.push(parsed);
+    }
+
+    // verify single-transaction batch insert + deduplication
+    let t0 = Instant::now();
+    let (created, skipped, first_id) = store.upsert_games_batch(&batch).unwrap();
+    let batch_ms = t0.elapsed().as_millis();
+    assert_eq!(created, 50);
+    assert_eq!(skipped, 0);
+    assert!(first_id.is_some());
+
+    let (created2, skipped2, _) = store.upsert_games_batch(&batch).unwrap();
+    assert_eq!(created2, 0);
+    assert_eq!(skipped2, 50);
+
+    let known = store.list_known_external_ids("chesscom").unwrap();
+    assert_eq!(known.len(), 50);
+    assert!(known.contains("https://www.chess.com/game/live/1049"));
+
+    let latest_ms = store.latest_played_at_ms("chesscom").unwrap();
+    assert!(latest_ms.is_some());
+
+    // compare against per-row upsert on a fresh db to confirm batch stays fast
+    let store_single = Store::open_in_memory().unwrap();
+    let t1 = Instant::now();
+    for g in &batch {
+        let _: &ParsedGame = g;
+        store_single.upsert_game(g).unwrap();
+    }
+    let single_ms = t1.elapsed().as_millis();
+    eprintln!(
+        "[sqlite bench] 50 games: per-row={}ms, single-tx batch={}ms",
+        single_ms, batch_ms
+    );
+}
+
+#[test]
+#[ignore = "live network benchmark against chess.com"]
+fn bench_chesscom_incremental_vs_force_sync() {
+    use totofish_desktop::importers::chesscom::fetch_chesscom_games_incremental;
+
+    let store = Store::open_in_memory().unwrap();
+    let t0 = Instant::now();
+    let (games, cold_timings) =
+        fetch_chesscom_games_incremental("palaci0s", 50, None, true).unwrap();
+    let t_db0 = Instant::now();
+    let (created, skipped, _) = store.upsert_games_batch(&games).unwrap();
+    let db_ms = t_db0.elapsed().as_millis();
+    let cold_total = t0.elapsed().as_millis();
+
+    let known = store.list_known_external_ids("chesscom").unwrap();
+    let t1 = Instant::now();
+    let (games2, inc_timings) =
+        fetch_chesscom_games_incremental("palaci0s", 50, Some(&known), false).unwrap();
+    let (created2, skipped2, _) = store.upsert_games_batch(&games2).unwrap();
+    let inc_total = t1.elapsed().as_millis();
+
+    eprintln!(
+        "[live chess.com bench] cold/force(50): total={}ms (fetch={}ms, parse={}ms, db={}ms, archives={}, created={}, skipped={})",
+        cold_total,
+        cold_timings.fetch_ms,
+        cold_timings.parse_ms,
+        db_ms,
+        cold_timings.archives_fetched,
+        created,
+        skipped,
+    );
+    eprintln!(
+        "[live chess.com bench] incremental(50): total={}ms (fetch={}ms, parse={}ms, archives={}, skipped_known={}, new={}, db_skipped={})",
+        inc_total,
+        inc_timings.fetch_ms,
+        inc_timings.parse_ms,
+        inc_timings.archives_fetched,
+        inc_timings.skipped_known,
+        created2,
+        skipped2,
+    );
+}
+

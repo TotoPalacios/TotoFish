@@ -51,8 +51,16 @@ impl ImportModalState {
 
 pub enum ImportAction {
     None,
-    SyncChessCom { username: String, limit: usize },
-    SyncLichess { username: String, limit: usize },
+    SyncChessCom {
+        username: String,
+        limit: usize,
+        force: bool,
+    },
+    SyncLichess {
+        username: String,
+        limit: usize,
+        force: bool,
+    },
     ImportPgn { pgn_text: String },
     OpenFenDeep { fen: String },
     OpenFenSpar { fen: String },
@@ -243,6 +251,18 @@ pub fn render_import_modal(ctx: &Context, st: &mut ImportModalState) -> ImportAc
                                 action = ImportAction::SyncChessCom {
                                     username: st.chesscom_user.trim().to_string(),
                                     limit: st.limit,
+                                    force: false,
+                                };
+                            }
+                            if ui
+                                .add_enabled(can, egui::Button::new("Force Sync"))
+                                .on_hover_text("Re-check recent archives even if already synced")
+                                .clicked()
+                            {
+                                action = ImportAction::SyncChessCom {
+                                    username: st.chesscom_user.trim().to_string(),
+                                    limit: st.limit,
+                                    force: true,
                                 };
                             }
                         }
@@ -253,6 +273,18 @@ pub fn render_import_modal(ctx: &Context, st: &mut ImportModalState) -> ImportAc
                                 action = ImportAction::SyncLichess {
                                     username: st.lichess_user.trim().to_string(),
                                     limit: st.limit,
+                                    force: false,
+                                };
+                            }
+                            if ui
+                                .add_enabled(can, egui::Button::new("Force Sync"))
+                                .on_hover_text("Re-fetch recent games ignoring incremental cursor")
+                                .clicked()
+                            {
+                                action = ImportAction::SyncLichess {
+                                    username: st.lichess_user.trim().to_string(),
+                                    limit: st.limit,
+                                    force: true,
                                 };
                             }
                         }

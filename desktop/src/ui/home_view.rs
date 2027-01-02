@@ -178,7 +178,6 @@ pub struct HomeViewProps<'a> {
     pub pieces: &'a PieceTextures,
     pub engine_available: bool,
     pub engine_name: Option<&'a str>,
-    pub pro_details: bool,
     pub logo_hero: &'a TextureHandle,
 }
 
@@ -203,7 +202,7 @@ pub fn render_home_view(
 ) -> HomeViewActions {
     let mut actions = HomeViewActions::default();
     let p = palette(ctx);
-    let _ = (props.logo_hero, props.engine_available, props.engine_name, props.pro_details);
+    let _ = (props.logo_hero, props.engine_available, props.engine_name);
 
     // Smooth blinking vertical pipe cursor at the end of the hero phrase
     let now_secs = ctx.input(|i| i.time);

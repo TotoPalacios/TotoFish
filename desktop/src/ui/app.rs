@@ -20,8 +20,8 @@ use crate::config::{AppPaths, EngineSettings, ReviewMode, STARTING_FEN};
 use crate::db::store::Store;
 use crate::engine::installer::{detect_stockfish, install_stockfish, verify_stockfish};
 use crate::engine::uci::StockfishService;
-use crate::importers::chesscom::fetch_chesscom_games;
-use crate::importers::lichess::fetch_lichess_games;
+use crate::importers::chesscom::fetch_chesscom_games_incremental;
+use crate::importers::lichess::fetch_lichess_games_incremental;
 use crate::importers::pgn::parse_pgn_games;
 use crate::models::{
     BaseMove, BatchReviewStatus, DeepDiveSnapshot, EngineStatus, GameRecord, GameReview,
@@ -45,8 +45,8 @@ use crate::ui::review_panel::{
     render_review_panel, AnalysisTab, ReviewPanelProps, ReviewPanelState,
 };
 use crate::ui::theme::{
-    apply_theme, display_text, install_fonts, palette, UiTheme, BG_BASE, BG_SURFACE,
-    BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY,
+    apply_theme, display_text, install_fonts, palette, UiTheme, BG_BASE, BG_SURFACE, TEXT_MUTED,
+    TEXT_PRIMARY,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -63,8 +63,6 @@ enum AppView {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PersistedUiState {
     #[serde(default)]
-    active_view: AppView,
-    #[serde(default)]
     sidebar_collapsed: bool,
     #[serde(default)]
     orientation_black: bool,
@@ -72,8 +70,6 @@ struct PersistedUiState {
     deep_auto_follow: bool,
     #[serde(default)]
     ui_theme: UiTheme,
-    #[serde(default)]
-    pro_details: bool,
 }
 
 fn default_true() -> bool {
@@ -83,12 +79,10 @@ fn default_true() -> bool {
 impl Default for PersistedUiState {
     fn default() -> Self {
         Self {
-            active_view: AppView::Home,
             sidebar_collapsed: false,
             orientation_black: false,
             deep_auto_follow: true,
             ui_theme: UiTheme::Dark,
-            pro_details: false,
         }
     }
 }
@@ -103,6 +97,8 @@ enum AppEvent {
         skipped: usize,
         first_game_id: Option<i64>,
         error: Option<String>,
+        elapsed_ms: u64,
+        from_header: bool,
     },
     ReviewProgress(i64, ReviewProgress),
     ReviewFinished {
@@ -178,7 +174,8 @@ pub struct TotoFishApp {
     logo_hero_dark: egui::TextureHandle,
     logo_hero_light: egui::TextureHandle,
     ui_theme: UiTheme,
-    pro_details: bool,
+    syncing_now: bool,
+    sync_notice: Option<(Instant, bool, String)>,
 
     tx: Sender<AppEvent>,
     rx: Receiver<AppEvent>,
@@ -284,10 +281,11 @@ impl TotoFishApp {
             logo_hero_dark,
             logo_hero_light,
             ui_theme: persisted.ui_theme,
-            pro_details: persisted.pro_details,
+            syncing_now: false,
+            sync_notice: None,
             tx,
             rx,
-            active_view: persisted.active_view,
+            active_view: AppView::Home,
             sidebar_collapsed: persisted.sidebar_collapsed,
             games,
             source_filter: "all".to_string(),
@@ -333,11 +331,10 @@ impl TotoFishApp {
 
         app.refresh_engine_status_async(&cc.egui_ctx);
         app.refresh_diagnostics();
-        let start_view = app.active_view;
         if let Some(first_id) = app.games.first().map(|g| g.id) {
             app.open_game(first_id, 0);
         }
-        app.active_view = start_view;
+        app.active_view = AppView::Home;
         app
     }
 
@@ -946,22 +943,43 @@ impl TotoFishApp {
                     skipped,
                     first_game_id,
                     error,
+                    elapsed_ms,
+                    from_header,
                 } => {
                     self.import_modal.busy = false;
+                    self.syncing_now = false;
                     if let Some(err) = error {
-                        self.import_modal.error = Some(err);
+                        self.import_modal.error = Some(err.clone());
+                        if from_header {
+                            self.sync_notice = Some((Instant::now(), false, err));
+                        }
                     } else {
-                        self.import_modal.status = Some(format!(
-                            "Imported {} new game{} ({} already saved).",
+                        let secs = elapsed_ms as f64 / 1000.0;
+                        let summary = format!(
+                            "Imported {} new game{} ({} skipped) in {:.2}s.",
                             imported,
                             if imported == 1 { "" } else { "s" },
-                            skipped
+                            skipped,
+                            secs
+                        );
+                        self.import_modal.status = Some(summary);
+                        self.sync_notice = Some((
+                            Instant::now(),
+                            true,
+                            if imported > 0 {
+                                format!("+{} synced ({:.1}s)", imported, secs)
+                            } else {
+                                format!("Up to date ({:.1}s)", secs)
+                            },
                         ));
                         self.refresh_games();
+                        self.home_state.refresh(&self.store);
                         self.refresh_diagnostics();
-                        if let Some(id) = first_game_id {
-                            self.open_game(id, 0);
-                            self.import_modal.open = false;
+                        if !from_header {
+                            if let Some(id) = first_game_id {
+                                self.open_game(id, 0);
+                                self.import_modal.open = false;
+                            }
                         }
                     }
                 }
@@ -1316,13 +1334,8 @@ impl TotoFishApp {
                         (AppView::Drills, "Drills"),
                     ] {
                         let active = self.active_view == view;
-                        let nav_label = if view == AppView::Diagnostics && self.pro_details {
-                            "Diagnostics"
-                        } else {
-                            label
-                        };
                         let btn = egui::Button::new(
-                            egui::RichText::new(nav_label)
+                            egui::RichText::new(label)
                                 .color(if active { p.text_primary } else { p.text_secondary })
                                 .strong()
                                 .size(12.5),
@@ -1332,11 +1345,7 @@ impl TotoFishApp {
                         } else {
                             egui::Color32::TRANSPARENT
                         })
-                        .stroke(if active {
-                            egui::Stroke::new(1.0, p.accent)
-                        } else {
-                            egui::Stroke::NONE
-                        })
+                        .stroke(egui::Stroke::NONE)
                         .corner_radius(egui::CornerRadius::same(8));
 
                         let resp = ui.add(btn);
@@ -1364,22 +1373,16 @@ impl TotoFishApp {
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Settings").clicked() {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+
+                        // Single consolidated Settings gear icon
+                        if paint_gear_icon_button(ui, p) {
                             self.settings_modal.sync_from(&self.settings);
                             self.settings_modal.open = true;
                         }
 
-                        // Dark / Light theme switch using both logos
-                        let theme_lbl = if self.ui_theme == UiTheme::Dark {
-                            "Light"
-                        } else {
-                            "Dark"
-                        };
-                        if ui
-                            .button(theme_lbl)
-                            .on_hover_text("Switch between Obsidian Dark and Daylight Ivory themes")
-                            .clicked()
-                        {
+                        // One-click Moon / Sun theme icon toggle
+                        if paint_theme_icon_button(ui, self.ui_theme, p) {
                             self.ui_theme = match self.ui_theme {
                                 UiTheme::Dark => UiTheme::Light,
                                 UiTheme::Light => UiTheme::Dark,
@@ -1387,80 +1390,84 @@ impl TotoFishApp {
                             apply_theme(ctx, self.ui_theme);
                         }
 
-                        // Pro Details toggle (Plain-English by default)
-                        let pro_btn = egui::Button::new(
-                            egui::RichText::new(if self.pro_details {
-                                "Pro: On"
-                            } else {
-                                "Pro: Off"
-                            })
-                            .color(if self.pro_details {
-                                p.accent
-                            } else {
-                                p.text_secondary
-                            })
-                            .size(11.5)
-                            .strong(),
+                        // Import modal trigger
+                        let imp_btn = egui::Button::new(
+                            egui::RichText::new("Import")
+                                .color(p.text_secondary)
+                                .size(12.0),
                         )
-                        .fill(if self.pro_details {
-                            p.accent_soft
-                        } else {
-                            p.bg_elevated
-                        })
-                        .stroke(egui::Stroke::new(
-                            1.0,
-                            if self.pro_details {
-                                p.accent
-                            } else {
-                                p.border_subtle
-                            },
-                        ))
+                        .fill(p.bg_elevated)
+                        .stroke(egui::Stroke::NONE)
                         .corner_radius(egui::CornerRadius::same(8));
                         if ui
-                            .add(pro_btn)
-                            .on_hover_text(
-                                "Plain-English mode by default. Turn on Pro Details to show ACPL, MultiPV, depth, and raw engine telemetry.",
-                            )
+                            .add(imp_btn)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .clicked()
                         {
-                            self.pro_details = !self.pro_details;
-                        }
-
-                        let mute_lbl = if self.audio.is_muted() {
-                            "Sound: Off"
-                        } else {
-                            "Sound: On"
-                        };
-                        if ui.button(mute_lbl).clicked() {
-                            let next = !self.audio.is_muted();
-                            self.audio.set_muted(next);
-                            self.settings.sound_muted = next;
-                            let _ = self.store.update_settings(&self.settings.to_settings_map());
-                        }
-                        if ui.button("Import").clicked() {
                             self.import_modal.status = None;
                             self.import_modal.error = None;
                             self.import_modal.open = true;
                         }
-                        let (sf_lbl, sf_col) = if self.engine_status.available {
-                            (
-                                if self.pro_details {
-                                    self.engine_status
-                                        .name
-                                        .as_deref()
-                                        .unwrap_or("Stockfish ready")
+
+                        // One-click Force Sync button for saved Chess.com / Lichess accounts
+                        let sync_lbl = if self.syncing_now {
+                            "Syncing..."
+                        } else {
+                            "Force Sync"
+                        };
+                        let sync_btn = egui::Button::new(
+                            egui::RichText::new(sync_lbl)
+                                .color(if self.syncing_now {
+                                    p.text_muted
                                 } else {
-                                    "Coach ready"
-                                },
+                                    p.text_primary
+                                })
+                                .size(12.0)
+                                .strong(),
+                        )
+                        .fill(p.bg_elevated)
+                        .stroke(egui::Stroke::NONE)
+                        .corner_radius(egui::CornerRadius::same(8));
+                        if ui
+                            .add_enabled(!self.syncing_now, sync_btn)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text("Immediately re-sync your saved Chess.com / Lichess account")
+                            .clicked()
+                        {
+                            self.start_force_sync_saved(ctx);
+                        }
+
+                        // Subtle transient sync status note (auto-fades after 6s)
+                        if let Some((at, ok, ref msg)) = self.sync_notice {
+                            if at.elapsed() < Duration::from_secs(6) {
+                                ui.label(
+                                    egui::RichText::new(msg)
+                                        .color(if ok { p.green } else { p.accent })
+                                        .size(11.0),
+                                );
+                            }
+                        }
+
+                        // Compact engine status dot
+                        let (dot_col, dot_tip) = if self.engine_status.available {
+                            (
                                 p.green,
+                                self.engine_status
+                                    .name
+                                    .as_deref()
+                                    .unwrap_or("Stockfish ready"),
                             )
                         } else {
-                            ("Engine missing", p.accent)
+                            (p.accent, "Stockfish engine missing - click to configure")
                         };
-                        let pill = egui::RichText::new(format!("* {}", sf_lbl))
-                            .color(sf_col)
-                            .size(11.5);
-                        if ui.add(egui::Button::new(pill).frame(false)).clicked() {
+                        let (dr, dresp) =
+                            ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
+                        ui.painter().circle_filled(dr.center(), 4.2, dot_col);
+                        if dresp
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(dot_tip)
+                            .clicked()
+                        {
                             self.settings_modal.sync_from(&self.settings);
                             self.settings_modal.open = true;
                         }
@@ -1630,7 +1637,7 @@ impl TotoFishApp {
                 .frame(
                     egui::Frame::new()
                         .fill(BG_SURFACE)
-                        .stroke(egui::Stroke::new(1.0, BORDER_SUBTLE))
+                        .stroke(egui::Stroke::NONE)
                         .inner_margin(egui::Margin::same(4)),
                 )
                 .show(ui, |ui| {
@@ -1722,7 +1729,6 @@ impl TotoFishApp {
                     deep_error: self.deep_error.as_deref(),
                     llm_enabled: self.settings.llm_enabled,
                     narrating_ply: self.narrating_ply,
-                    pro_details: self.pro_details,
                 };
                 let act = render_review_panel(ui, ctx, &self.store, &mut self.review_panel, &props);
                 if let Some(m) = act.set_review_mode {
@@ -1920,6 +1926,71 @@ impl TotoFishApp {
         });
     }
 
+    fn start_force_sync_saved(&mut self, ctx: &egui::Context) {
+        let cc_user = if !self.settings.default_chesscom_user.trim().is_empty() {
+            self.settings.default_chesscom_user.trim().to_string()
+        } else {
+            self.import_modal.chesscom_user.trim().to_string()
+        };
+        let li_user = self.settings.default_lichess_user.trim().to_string();
+        if cc_user.is_empty() && li_user.is_empty() {
+            self.import_modal.open = true;
+            return;
+        }
+        self.syncing_now = true;
+        self.sync_notice = None;
+        let limit = self.import_modal.limit.max(25);
+        let store = Arc::clone(&self.store);
+        let tx = self.tx.clone();
+        let ctx_c = ctx.clone();
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            let mut total_imported = 0usize;
+            let mut total_skipped = 0usize;
+            let mut first_id = None;
+            let mut last_err: Option<String> = None;
+
+            if !cc_user.is_empty() {
+                let known = store.list_known_external_ids("chesscom").unwrap_or_default();
+                match fetch_chesscom_games_incremental(&cc_user, limit, Some(&known), true) {
+                    Ok((games, _timings)) => {
+                        let (imp, skip, first) = persist_imported(&store, games);
+                        total_imported += imp;
+                        total_skipped += skip + _timings.skipped_known;
+                        if first_id.is_none() {
+                            first_id = first;
+                        }
+                    }
+                    Err(e) => last_err = Some(e.to_string()),
+                }
+            }
+            if !li_user.is_empty() {
+                let known = store.list_known_external_ids("lichess").unwrap_or_default();
+                match fetch_lichess_games_incremental(&li_user, limit, Some(&known), None, true) {
+                    Ok((games, _timings)) => {
+                        let (imp, skip, first) = persist_imported(&store, games);
+                        total_imported += imp;
+                        total_skipped += skip + _timings.skipped_known;
+                        if first_id.is_none() {
+                            first_id = first;
+                        }
+                    }
+                    Err(e) => last_err = Some(e.to_string()),
+                }
+            }
+            let elapsed_ms = started.elapsed().as_millis() as u64;
+            let _ = tx.send(AppEvent::ImportFinished {
+                imported: total_imported,
+                skipped: total_skipped,
+                first_game_id: first_id,
+                error: if total_imported == 0 { last_err } else { None },
+                elapsed_ms,
+                from_header: true,
+            });
+            ctx_c.request_repaint();
+        });
+    }
+
     fn handle_import_action(&mut self, ctx: &egui::Context, action: ImportAction) {
         match action {
             ImportAction::None => {}
@@ -1945,7 +2016,11 @@ impl TotoFishApp {
                 });
                 self.active_view = AppView::Drills;
             }
-            ImportAction::SyncChessCom { username, limit } => {
+            ImportAction::SyncChessCom {
+                username,
+                limit,
+                force,
+            } => {
                 let trimmed = username.trim().to_string();
                 if !trimmed.is_empty()
                     && !trimmed.eq_ignore_ascii_case(&self.settings.default_chesscom_user)
@@ -1954,19 +2029,24 @@ impl TotoFishApp {
                     let _ = self.store.update_settings(&self.settings.to_settings_map());
                 }
                 self.import_modal.busy = true;
+                self.syncing_now = true;
                 self.import_modal.error = None;
                 let store = Arc::clone(&self.store);
                 let tx = self.tx.clone();
                 let ctx_c = ctx.clone();
                 std::thread::spawn(move || {
-                    match fetch_chesscom_games(&username, limit) {
-                        Ok(games) => {
+                    let started = Instant::now();
+                    let known = store.list_known_external_ids("chesscom").unwrap_or_default();
+                    match fetch_chesscom_games_incremental(&username, limit, Some(&known), force) {
+                        Ok((games, timings)) => {
                             let (imp, skip, first) = persist_imported(&store, games);
                             let _ = tx.send(AppEvent::ImportFinished {
                                 imported: imp,
-                                skipped: skip,
+                                skipped: skip + timings.skipped_known,
                                 first_game_id: first,
                                 error: None,
+                                elapsed_ms: started.elapsed().as_millis() as u64,
+                                from_header: false,
                             });
                         }
                         Err(e) => {
@@ -1975,13 +2055,19 @@ impl TotoFishApp {
                                 skipped: 0,
                                 first_game_id: None,
                                 error: Some(e.to_string()),
+                                elapsed_ms: started.elapsed().as_millis() as u64,
+                                from_header: false,
                             });
                         }
                     }
                     ctx_c.request_repaint();
                 });
             }
-            ImportAction::SyncLichess { username, limit } => {
+            ImportAction::SyncLichess {
+                username,
+                limit,
+                force,
+            } => {
                 let trimmed = username.trim().to_string();
                 if !trimmed.is_empty()
                     && !trimmed.eq_ignore_ascii_case(&self.settings.default_lichess_user)
@@ -1990,19 +2076,35 @@ impl TotoFishApp {
                     let _ = self.store.update_settings(&self.settings.to_settings_map());
                 }
                 self.import_modal.busy = true;
+                self.syncing_now = true;
                 self.import_modal.error = None;
                 let store = Arc::clone(&self.store);
                 let tx = self.tx.clone();
                 let ctx_c = ctx.clone();
                 std::thread::spawn(move || {
-                    match fetch_lichess_games(&username, limit) {
-                        Ok(games) => {
+                    let started = Instant::now();
+                    let known = store.list_known_external_ids("lichess").unwrap_or_default();
+                    let since_ms = if force {
+                        None
+                    } else {
+                        store.latest_played_at_ms("lichess").ok().flatten()
+                    };
+                    match fetch_lichess_games_incremental(
+                        &username,
+                        limit,
+                        Some(&known),
+                        since_ms,
+                        force,
+                    ) {
+                        Ok((games, timings)) => {
                             let (imp, skip, first) = persist_imported(&store, games);
                             let _ = tx.send(AppEvent::ImportFinished {
                                 imported: imp,
-                                skipped: skip,
+                                skipped: skip + timings.skipped_known,
                                 first_game_id: first,
                                 error: None,
+                                elapsed_ms: started.elapsed().as_millis() as u64,
+                                from_header: false,
                             });
                         }
                         Err(e) => {
@@ -2011,6 +2113,8 @@ impl TotoFishApp {
                                 skipped: 0,
                                 first_game_id: None,
                                 error: Some(e.to_string()),
+                                elapsed_ms: started.elapsed().as_millis() as u64,
+                                from_header: false,
                             });
                         }
                     }
@@ -2024,6 +2128,7 @@ impl TotoFishApp {
                 let tx = self.tx.clone();
                 let ctx_c = ctx.clone();
                 std::thread::spawn(move || {
+                    let started = Instant::now();
                     let games = parse_pgn_games(&pgn_text, "pgn");
                     if games.is_empty() {
                         let _ = tx.send(AppEvent::ImportFinished {
@@ -2031,6 +2136,8 @@ impl TotoFishApp {
                             skipped: 0,
                             first_game_id: None,
                             error: Some("No playable games found in PGN text.".to_string()),
+                            elapsed_ms: started.elapsed().as_millis() as u64,
+                            from_header: false,
                         });
                     } else {
                         let (imp, skip, first) = persist_imported(&store, games);
@@ -2039,6 +2146,8 @@ impl TotoFishApp {
                             skipped: skip,
                             first_game_id: first,
                             error: None,
+                            elapsed_ms: started.elapsed().as_millis() as u64,
+                            from_header: false,
                         });
                     }
                     ctx_c.request_repaint();
@@ -2113,22 +2222,74 @@ fn persist_imported(
     store: &Store,
     games: Vec<crate::models::ParsedGame>,
 ) -> (usize, usize, Option<i64>) {
-    let mut imported = 0usize;
-    let mut skipped = 0usize;
-    let mut first_id = None;
-    for g in games {
-        if let Ok((rec, created)) = store.upsert_game(&g) {
-            if first_id.is_none() {
-                first_id = Some(rec.id);
-            }
-            if created {
-                imported += 1;
-            } else {
-                skipped += 1;
-            }
-        }
+    store.upsert_games_batch(&games).unwrap_or((0, 0, None))
+}
+
+/// Crisp vector Gear icon button for consolidated Settings in the top-right header.
+fn paint_gear_icon_button(ui: &mut egui::Ui, p: crate::ui::theme::Palette) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::click());
+    let hovered = resp.hovered();
+    let bg = if hovered { p.bg_elevated } else { egui::Color32::TRANSPARENT };
+    let fg = if hovered { p.text_primary } else { p.text_secondary };
+    let painter = ui.painter();
+    painter.rect_filled(rect, egui::CornerRadius::same(8), bg);
+
+    let c = rect.center();
+    let r_outer = 5.8_f32;
+    let r_inner = 2.5_f32;
+    for i in 0..8 {
+        let a = (i as f32) * std::f32::consts::TAU / 8.0;
+        let p0 = c + egui::vec2(a.cos() * (r_outer - 0.8), a.sin() * (r_outer - 0.8));
+        let p1 = c + egui::vec2(a.cos() * (r_outer + 1.9), a.sin() * (r_outer + 1.9));
+        painter.line_segment([p0, p1], egui::Stroke::new(2.0, fg));
     }
-    (imported, skipped, first_id)
+    painter.circle_stroke(c, r_outer - 0.6, egui::Stroke::new(1.8, fg));
+    painter.circle_stroke(c, r_inner, egui::Stroke::new(1.4, fg));
+
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Settings (Engine, Audio, AI Coach, Accounts)")
+        .clicked()
+}
+
+/// Crisp vector Moon / Sun icon button for one-click theme switching.
+fn paint_theme_icon_button(
+    ui: &mut egui::Ui,
+    theme: UiTheme,
+    p: crate::ui::theme::Palette,
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::click());
+    let hovered = resp.hovered();
+    let bg = if hovered { p.bg_elevated } else { egui::Color32::TRANSPARENT };
+    let fg = if hovered { p.text_primary } else { p.text_secondary };
+    let painter = ui.painter();
+    painter.rect_filled(rect, egui::CornerRadius::same(8), bg);
+
+    let c = rect.center();
+    if theme == UiTheme::Dark {
+        // Show Sun icon to switch to Light mode
+        painter.circle_stroke(c, 3.8, egui::Stroke::new(1.6, fg));
+        for i in 0..8 {
+            let a = (i as f32) * std::f32::consts::TAU / 8.0;
+            let p0 = c + egui::vec2(a.cos() * 5.6, a.sin() * 5.6);
+            let p1 = c + egui::vec2(a.cos() * 7.6, a.sin() * 7.6);
+            painter.line_segment([p0, p1], egui::Stroke::new(1.5, fg));
+        }
+    } else {
+        // Show crescent Moon icon to switch to Dark mode
+        painter.circle_filled(c, 6.2, fg);
+        let cutout = c + egui::vec2(2.8, -2.0);
+        let cut_bg = if hovered { p.bg_elevated } else { p.bg_base };
+        painter.circle_filled(cutout, 5.2, cut_bg);
+    }
+
+    let tip = if theme == UiTheme::Dark {
+        "Switch to Light theme"
+    } else {
+        "Switch to Dark theme"
+    };
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip)
+        .clicked()
 }
 
 impl eframe::App for TotoFishApp {
@@ -2156,7 +2317,6 @@ impl eframe::App for TotoFishApp {
                         pieces: &self.pieces,
                         engine_available: self.engine_status.available,
                         engine_name: self.engine_status.name.as_deref(),
-                        pro_details: self.pro_details,
                         logo_hero,
                     };
                     let act = render_home_view(ui, &ctx, &self.home_state, &props);
@@ -2403,12 +2563,10 @@ impl eframe::App for TotoFishApp {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         let state = PersistedUiState {
-            active_view: self.active_view,
             sidebar_collapsed: self.sidebar_collapsed,
             orientation_black: self.orientation == Color::Black,
             deep_auto_follow: self.deep_auto_follow,
             ui_theme: self.ui_theme,
-            pro_details: self.pro_details,
         };
         eframe::set_value(storage, eframe::APP_KEY, &state);
     }
