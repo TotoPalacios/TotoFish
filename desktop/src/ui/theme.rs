@@ -435,3 +435,134 @@ pub fn format_duration_ms(ms: u64) -> String {
     let s = total_sec % 60;
     format!("{}:{:02}", m, s)
 }
+
+pub const THEME_REVEAL_EXPAND_MS: f32 = 320.0;
+pub const THEME_REVEAL_SETTLE_MS: f32 = 140.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThemeTransitionPhase {
+    Expanding,
+    Settling,
+    Done,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ThemeTransition {
+    pub origin: egui::Pos2,
+    pub target: UiTheme,
+    pub started_at: std::time::Instant,
+    pub committed: bool,
+}
+
+/// Returns the Euclidean distance from `origin` to the farthest viewport corner plus 2px margin.
+pub fn theme_transition_max_radius(origin: egui::Pos2, viewport: egui::Rect) -> f32 {
+    let corners = [
+        viewport.left_top(),
+        viewport.right_top(),
+        viewport.left_bottom(),
+        viewport.right_bottom(),
+    ];
+    corners
+        .into_iter()
+        .map(|c| origin.distance(c))
+        .fold(0.0_f32, f32::max)
+        + 2.0
+}
+
+/// Samples the circular theme reveal animation at `elapsed_ms`.
+/// Returns `(phase, progress_0_to_1, radius_px, alpha_0_to_255)`.
+pub fn theme_transition_sample(
+    elapsed_ms: f32,
+    origin: egui::Pos2,
+    viewport: egui::Rect,
+) -> (ThemeTransitionPhase, f32, f32, u8) {
+    let max_r = theme_transition_max_radius(origin, viewport);
+    if elapsed_ms <= 0.0 {
+        return (ThemeTransitionPhase::Expanding, 0.0, 0.0, 255);
+    }
+    if elapsed_ms < THEME_REVEAL_EXPAND_MS {
+        let t = (elapsed_ms / THEME_REVEAL_EXPAND_MS).clamp(0.0, 1.0);
+        let eased = 1.0 - (1.0 - t).powi(3);
+        return (ThemeTransitionPhase::Expanding, eased, max_r * eased, 255);
+    }
+    let settle_elapsed = elapsed_ms - THEME_REVEAL_EXPAND_MS;
+    if settle_elapsed < THEME_REVEAL_SETTLE_MS {
+        let st = (settle_elapsed / THEME_REVEAL_SETTLE_MS).clamp(0.0, 1.0);
+        let alpha = ((1.0 - st) * 255.0).round().clamp(0.0, 255.0) as u8;
+        return (ThemeTransitionPhase::Settling, 1.0, max_r, alpha);
+    }
+    (ThemeTransitionPhase::Done, 1.0, max_r, 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn theme_transition_max_radius_covers_farthest_corner() {
+        let vp = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1280.0, 720.0));
+        // top-right button must expand past bottom-left corner (0, 720)
+        let origin = egui::pos2(1220.0, 24.0);
+        let max_r = theme_transition_max_radius(origin, vp);
+        assert!(max_r > origin.distance(vp.left_bottom()));
+        assert!(max_r > origin.distance(vp.right_top()));
+        assert!((max_r - (origin.distance(vp.left_bottom()) + 2.0)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn theme_transition_progress_radius_and_alpha_bounds() {
+        let vp = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1000.0, 600.0));
+        let origin = egui::pos2(950.0, 20.0);
+        let max_r = theme_transition_max_radius(origin, vp);
+
+        let (p0, prog0, r0, a0) = theme_transition_sample(-5.0, origin, vp);
+        assert_eq!(p0, ThemeTransitionPhase::Expanding);
+        assert_eq!(prog0, 0.0);
+        assert_eq!(r0, 0.0);
+        assert_eq!(a0, 255);
+
+        let (p_zero, prog_zero, r_zero, a_zero) = theme_transition_sample(0.0, origin, vp);
+        assert_eq!(p_zero, ThemeTransitionPhase::Expanding);
+        assert_eq!(prog_zero, 0.0);
+        assert_eq!(r_zero, 0.0);
+        assert_eq!(a_zero, 255);
+
+        let (p_early, prog_early, r_early, a_early) =
+            theme_transition_sample(THEME_REVEAL_EXPAND_MS * 0.25, origin, vp);
+        let (p_mid, prog_mid, r_mid, a_mid) =
+            theme_transition_sample(THEME_REVEAL_EXPAND_MS * 0.5, origin, vp);
+        assert_eq!(p_early, ThemeTransitionPhase::Expanding);
+        assert_eq!(p_mid, ThemeTransitionPhase::Expanding);
+        assert!(prog_early > 0.0 && prog_early < prog_mid && prog_mid < 1.0);
+        assert!(r_early > 0.0 && r_early < r_mid && r_mid < max_r);
+        assert_eq!(a_early, 255);
+        assert_eq!(a_mid, 255);
+
+        let (p_edge, prog_edge, r_edge, a_edge) =
+            theme_transition_sample(THEME_REVEAL_EXPAND_MS, origin, vp);
+        assert_eq!(p_edge, ThemeTransitionPhase::Settling);
+        assert_eq!(prog_edge, 1.0);
+        assert_eq!(r_edge, max_r);
+        assert_eq!(a_edge, 255);
+
+        let (p_settle, prog_settle, r_settle, a_settle) = theme_transition_sample(
+            THEME_REVEAL_EXPAND_MS + THEME_REVEAL_SETTLE_MS * 0.5,
+            origin,
+            vp,
+        );
+        assert_eq!(p_settle, ThemeTransitionPhase::Settling);
+        assert_eq!(prog_settle, 1.0);
+        assert_eq!(r_settle, max_r);
+        assert!(a_settle > 0 && a_settle < 255);
+
+        let (p_done, prog_done, r_done, a_done) = theme_transition_sample(
+            THEME_REVEAL_EXPAND_MS + THEME_REVEAL_SETTLE_MS + 10.0,
+            origin,
+            vp,
+        );
+        assert_eq!(p_done, ThemeTransitionPhase::Done);
+        assert_eq!(prog_done, 1.0);
+        assert_eq!(r_done, max_r);
+        assert_eq!(a_done, 0);
+    }
+}

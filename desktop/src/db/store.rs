@@ -575,8 +575,8 @@ impl Store {
                 UNION ALL
                 SELECT black_player AS name FROM games
             )
-            GROUP BY name
-            ORDER BY games DESC, name ASC
+            GROUP BY LOWER(name)
+            ORDER BY games DESC, LOWER(name) ASC
             LIMIT ?
         "#;
         let mut stmt = conn.prepare(sql)?;

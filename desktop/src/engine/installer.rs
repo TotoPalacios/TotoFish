@@ -3,7 +3,7 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context, Result};
 use flate2::read::GzDecoder;
@@ -14,7 +14,7 @@ use crate::models::EngineInfo;
 
 const GITHUB_RELEASES_URL: &str =
     "https://api.github.com/repos/official-stockfish/Stockfish/releases/latest";
-const USER_AGENT: &str = "TotoFish/0.3 (https://github.com/TotoPalacios/TotoFish)";
+const USER_AGENT: &str = "TotoFish/0.11 (https://github.com/TotoPalacios/TotoFish)";
 
 pub fn binary_filename() -> &'static str {
     if cfg!(windows) {
@@ -113,6 +113,45 @@ pub fn detect_stockfish(configured_path: Option<&str>, bin_dir: Option<&Path>) -
     for cand in checks {
         if is_executable_file(&cand) {
             return Some(fs::canonicalize(&cand).unwrap_or(cand));
+        }
+    }
+    None
+}
+
+/// Checks the configured path first, then falls back through STOCKFISH_PATH, bin_dir, PATH,
+/// and common system paths, returning the first executable that passes the UCI handshake.
+pub fn detect_and_verify_stockfish(
+    configured_path: Option<&str>,
+    bin_dir: Option<&Path>,
+) -> Option<EngineInfo> {
+    detect_and_verify_with_candidates(configured_path, common_candidates(bin_dir))
+}
+
+fn detect_and_verify_with_candidates(
+    configured_path: Option<&str>,
+    candidates: Vec<PathBuf>,
+) -> Option<EngineInfo> {
+    let mut checks: Vec<PathBuf> = Vec::new();
+    if let Some(p) = configured_path.map(str::trim).filter(|s| !s.is_empty()) {
+        checks.push(expand_tilde(p));
+    }
+    if let Some(env_p) = env::var_os("STOCKFISH_PATH").filter(|v| !v.is_empty()) {
+        checks.push(expand_tilde(&env_p.to_string_lossy()));
+    }
+    checks.extend(candidates);
+
+    let mut seen: Vec<PathBuf> = Vec::new();
+    for cand in checks {
+        if !is_executable_file(&cand) {
+            continue;
+        }
+        let canon = fs::canonicalize(&cand).unwrap_or(cand);
+        if seen.contains(&canon) {
+            continue;
+        }
+        seen.push(canon.clone());
+        if let Ok(info) = verify_stockfish(&canon) {
+            return Some(info);
         }
     }
     None
@@ -256,8 +295,13 @@ fn safe_extract_zip(archive_path: &Path, out_dir: &Path) -> Result<PathBuf> {
     let idx = best_idx.ok_or_else(|| anyhow!("Could not locate stockfish.exe in archive"))?;
     let mut entry = zf.by_index(idx)?;
     let dest = out_dir.join(binary_filename());
-    let mut out = File::create(&dest)?;
-    std::io::copy(&mut entry, &mut out)?;
+    let tmp_dest = out_dir.join(format!("{}.tmp", binary_filename()));
+    {
+        let mut out = File::create(&tmp_dest)?;
+        std::io::copy(&mut entry, &mut out)?;
+        out.sync_all()?;
+    }
+    fs::rename(&tmp_dest, &dest)?;
     Ok(dest)
 }
 
@@ -290,14 +334,20 @@ fn safe_extract_tar_gz(archive_path: &Path, out_dir: &Path) -> Result<PathBuf> {
 
     let buf = best_buf.ok_or_else(|| anyhow!("Could not locate Stockfish binary in archive"))?;
     let dest = out_dir.join(binary_filename());
-    fs::write(&dest, &buf)?;
+    let tmp_dest = out_dir.join(format!("{}.tmp", binary_filename()));
+    {
+        let mut out = File::create(&tmp_dest)?;
+        out.write_all(&buf)?;
+        out.sync_all()?;
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mut perms = fs::metadata(&dest)?.permissions();
+        let mut perms = fs::metadata(&tmp_dest)?.permissions();
         perms.set_mode(perms.mode() | 0o755);
-        fs::set_permissions(&dest, perms)?;
+        fs::set_permissions(&tmp_dest, perms)?;
     }
+    fs::rename(&tmp_dest, &dest)?;
     Ok(dest)
 }
 
@@ -386,8 +436,38 @@ pub fn install_stockfish(dest_dir: &Path, mut on_progress: impl FnMut(&str)) -> 
 
     let tmp_archive = std::env::temp_dir().join(format!("totofish-{}", asset_name));
     {
+        let total = resp.content_length();
         let mut out = File::create(&tmp_archive)?;
-        resp.copy_to(&mut out)?;
+        let mut buf = [0u8; 64 * 1024];
+        let mut downloaded: u64 = 0;
+        let mut last_report = Instant::now();
+        let mut last_bucket: u64 = u64::MAX;
+
+        loop {
+            let n = resp.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            out.write_all(&buf[..n])?;
+            downloaded += n as u64;
+
+            let now = Instant::now();
+            let elapsed_ok = now.duration_since(last_report) >= Duration::from_millis(200);
+            if let Some(total_bytes) = total.filter(|&t| t > 0) {
+                let pct = ((downloaded as f64 / total_bytes as f64) * 100.0).min(100.0) as u64;
+                let bucket = pct / 10;
+                if bucket != last_bucket || elapsed_ok {
+                    on_progress(&format!("Downloading Stockfish... {}%", pct));
+                    last_report = now;
+                    last_bucket = bucket;
+                }
+            } else if elapsed_ok {
+                let mb = downloaded as f64 / (1024.0 * 1024.0);
+                on_progress(&format!("Downloading Stockfish... {:.1} MB", mb));
+                last_report = now;
+            }
+        }
+        out.sync_all()?;
     }
 
     on_progress("Extracting and verifying Stockfish...");
@@ -399,4 +479,72 @@ pub fn install_stockfish(dest_dir: &Path, mut on_progress: impl FnMut(&str)) -> 
     let _ = fs::remove_file(&tmp_archive);
     let binary = binary_res?;
     verify_stockfish(&binary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unique_temp_dir(prefix: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        std::env::temp_dir().join(format!("{}-{}-{}", prefix, std::process::id(), nanos))
+    }
+
+    #[test]
+    fn detect_and_verify_rejects_invalid_configured_path() {
+        let dir = unique_temp_dir("totofish-sf-invalid");
+        fs::create_dir_all(&dir).unwrap();
+        let bogus = dir.join("fake-stockfish");
+        fs::write(&bogus, b"#!/bin/sh\necho not-uci\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = fs::metadata(&bogus).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&bogus, perms).unwrap();
+        }
+
+        // bogus configured path and missing path must both fail verification cleanly
+        let found = detect_and_verify_with_candidates(Some(bogus.to_str().unwrap()), Vec::new());
+        assert!(found.is_none());
+
+        let missing = dir.join("does-not-exist");
+        let found_missing =
+            detect_and_verify_with_candidates(Some(missing.to_str().unwrap()), Vec::new());
+        assert!(found_missing.is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore = "live network Stockfish download verification"]
+    fn live_auto_download_stockfish_into_temp_dir() {
+        let dir = unique_temp_dir("totofish-sf-live");
+        let mut messages: Vec<String> = Vec::new();
+        let started = Instant::now();
+        let res = install_stockfish(&dir, |msg| {
+            eprintln!("[stockfish install] {}", msg);
+            messages.push(msg.to_string());
+        });
+        let elapsed_ms = started.elapsed().as_millis();
+        let info = res.expect("live stockfish auto-download should succeed");
+        eprintln!(
+            "[stockfish install] ok in {}ms: name='{}' path='{}' msgs={}",
+            elapsed_ms,
+            info.name,
+            info.path,
+            messages.len()
+        );
+        assert!(info.name.to_ascii_lowercase().contains("stockfish"));
+        let bin = PathBuf::from(&info.path);
+        assert!(bin.is_file());
+        let recheck = verify_stockfish(&bin).expect("installed binary should pass uciok");
+        assert_eq!(recheck.name, info.name);
+        assert!(!messages.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

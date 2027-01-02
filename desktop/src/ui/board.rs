@@ -1583,6 +1583,33 @@ pub fn square_highlight_color(style: &str) -> Color32 {
     }
 }
 
+/// Determines board orientation so the configured user always sits at the bottom.
+/// Matches case-insensitively against configured usernames (Chess.com / Lichess).
+/// Falls back to White if neither player matches or both match.
+pub fn board_orientation_for_game(
+    white_player: &str,
+    black_player: &str,
+    usernames: &[&str],
+) -> Color {
+    let w = white_player.trim();
+    let b = black_player.trim();
+    for raw in usernames {
+        let u = raw.trim();
+        if u.is_empty() {
+            continue;
+        }
+        let is_white = w.eq_ignore_ascii_case(u);
+        let is_black = b.eq_ignore_ascii_case(u);
+        if is_black && !is_white {
+            return Color::Black;
+        }
+        if is_white {
+            return Color::White;
+        }
+    }
+    Color::White
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1708,5 +1735,41 @@ mod tests {
         );
         assert_eq!(p4, PillPhase::Settled);
         assert_eq!(v4, 0.0);
+    }
+
+    #[test]
+    fn board_orientation_puts_user_at_bottom_and_resets_on_match_switch() {
+        // user as white
+        assert_eq!(
+            board_orientation_for_game("PALACI0S", "Blaicher", &["palaci0s", ""]),
+            Color::White
+        );
+        // user as black with mixed casing (reference case)
+        assert_eq!(
+            board_orientation_for_game("alphakate1", "PALACI0S", &["palaci0s", ""]),
+            Color::Black
+        );
+        // secondary account (lichess) match, case-insensitive with whitespace
+        assert_eq!(
+            board_orientation_for_game("opponent", "  MyLichessTag ", &["palaci0s", "mylichesstag"]),
+            Color::Black
+        );
+        // third-party / non-matching game falls back to white
+        assert_eq!(
+            board_orientation_for_game("Carlsen", "Nakamura", &["palaci0s", "mylichesstag"]),
+            Color::White
+        );
+        // both sides match -> white fallback
+        assert_eq!(
+            board_orientation_for_game("palaci0s", "PALACI0S", &["palaci0s"]),
+            Color::White
+        );
+        // manual flip override resets when another match is loaded
+        let mut orient = board_orientation_for_game("alphakate1", "PALACI0S", &["palaci0s"]);
+        assert_eq!(orient, Color::Black);
+        orient = !orient; // manual flip
+        assert_eq!(orient, Color::White);
+        orient = board_orientation_for_game("TomerKoron", "PALACI0S", &["palaci0s"]);
+        assert_eq!(orient, Color::Black);
     }
 }

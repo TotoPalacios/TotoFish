@@ -725,11 +725,14 @@ fn render_summary_tab(
                     .strong(),
             );
             ui.add_space(4.0);
-            ui.label(
-                RichText::new("This match has not been reviewed yet. Click Review Game above to score every move with Stockfish.")
-                    .color(p.text_secondary)
-                    .size(12.0),
-            );
+            let msg = if props.is_reviewing {
+                "Reviewing match with Stockfish..."
+            } else if !props.engine_available {
+                "Setting up Stockfish in the background. Review will start automatically once ready."
+            } else {
+                "This match has not been reviewed yet. Click Review Game above to score every move with Stockfish."
+            };
+            ui.label(RichText::new(msg).color(p.text_secondary).size(12.0));
         });
         return;
     };

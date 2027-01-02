@@ -18,7 +18,7 @@ use crate::chess_util::{
 };
 use crate::config::{AppPaths, EngineSettings, ReviewMode, STARTING_FEN};
 use crate::db::store::Store;
-use crate::engine::installer::{detect_stockfish, install_stockfish, verify_stockfish};
+use crate::engine::installer::{detect_and_verify_stockfish, install_stockfish};
 use crate::engine::uci::StockfishService;
 use crate::importers::chesscom::fetch_chesscom_games_incremental;
 use crate::importers::lichess::fetch_lichess_games_incremental;
@@ -29,8 +29,8 @@ use crate::models::{
 };
 use crate::ui::academy::{render_academy_view, AcademyHotkey, AcademyViewState};
 use crate::ui::board::{
-    green_arrow_color, purple_arrow_color, render_board_stage, BoardArrow, BoardInteraction,
-    BoardProps, PlayerStrip,
+    board_orientation_for_game, green_arrow_color, purple_arrow_color, render_board_stage,
+    BoardArrow, BoardInteraction, BoardProps, PlayerStrip,
 };
 use crate::ui::diagnostics_view::{render_diagnostics_view, DiagnosticsViewState};
 use crate::ui::drills_view::{render_drills_view, DrillsSubTab, DrillsViewState, SparringSeed};
@@ -45,8 +45,8 @@ use crate::ui::review_panel::{
     render_review_panel, AnalysisTab, ReviewPanelProps, ReviewPanelState,
 };
 use crate::ui::theme::{
-    apply_theme, display_text, install_fonts, palette, UiTheme, BG_BASE, BG_SURFACE, TEXT_MUTED,
-    TEXT_PRIMARY,
+    apply_theme, display_text, install_fonts, palette, theme_transition_sample, Palette,
+    ThemeTransition, ThemeTransitionPhase, UiTheme, TEXT_MUTED, TEXT_PRIMARY,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -64,8 +64,6 @@ enum AppView {
 struct PersistedUiState {
     #[serde(default)]
     sidebar_collapsed: bool,
-    #[serde(default)]
-    orientation_black: bool,
     #[serde(default = "default_true")]
     deep_auto_follow: bool,
     #[serde(default)]
@@ -80,9 +78,116 @@ impl Default for PersistedUiState {
     fn default() -> Self {
         Self {
             sidebar_collapsed: false,
-            orientation_black: false,
             deep_auto_follow: true,
             ui_theme: UiTheme::Dark,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoReviewDecision {
+    /// Match already has a cached review; load cache and optionally cancel an unrelated active review.
+    LoadCached { cancel_previous: bool },
+    /// Match is already being reviewed right now; do nothing.
+    AlreadyRunning,
+    /// Match is unreviewed; start reviewing immediately with this run_id.
+    StartReview { run_id: u64, cancel_previous: bool },
+    /// Engine is not ready yet; remember game_id so review starts automatically once ready.
+    DeferredUntilEngineReady,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ReviewTriggerState {
+    pub active_job: Option<(u64, i64)>,
+    pub next_run_id: u64,
+    pub pending_auto_game_id: Option<i64>,
+}
+
+impl ReviewTriggerState {
+    pub fn is_reviewing(&self) -> bool {
+        self.active_job.is_some()
+    }
+
+    pub fn is_reviewing_game(&self, game_id: i64) -> bool {
+        self.active_job.map(|(_, g)| g) == Some(game_id)
+    }
+
+    pub fn decide_on_game_select(
+        &mut self,
+        game_id: i64,
+        has_cached_review: bool,
+        engine_available: bool,
+    ) -> AutoReviewDecision {
+        if has_cached_review {
+            self.pending_auto_game_id = None;
+            let cancel_previous = self.active_job.take().is_some();
+            return AutoReviewDecision::LoadCached { cancel_previous };
+        }
+        if self.is_reviewing_game(game_id) {
+            self.pending_auto_game_id = None;
+            return AutoReviewDecision::AlreadyRunning;
+        }
+        if !engine_available {
+            self.active_job = None;
+            self.pending_auto_game_id = Some(game_id);
+            return AutoReviewDecision::DeferredUntilEngineReady;
+        }
+        let cancel_previous = self.active_job.is_some();
+        self.next_run_id += 1;
+        let run_id = self.next_run_id;
+        self.active_job = Some((run_id, game_id));
+        self.pending_auto_game_id = None;
+        AutoReviewDecision::StartReview {
+            run_id,
+            cancel_previous,
+        }
+    }
+
+    pub fn begin_manual_review(&mut self, game_id: i64, engine_available: bool) -> Option<(u64, bool)> {
+        if !engine_available || self.is_reviewing_game(game_id) {
+            return None;
+        }
+        let cancel_previous = self.active_job.is_some();
+        self.next_run_id += 1;
+        let run_id = self.next_run_id;
+        self.active_job = Some((run_id, game_id));
+        self.pending_auto_game_id = None;
+        Some((run_id, cancel_previous))
+    }
+
+    pub fn on_cancel_requested(&mut self) {
+        self.active_job = None;
+        self.pending_auto_game_id = None;
+    }
+
+    pub fn on_review_finished(&mut self, run_id: u64) -> bool {
+        if self.active_job.map(|(id, _)| id) == Some(run_id) {
+            self.active_job = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn take_pending_if_ready(
+        &mut self,
+        selected_game_id: Option<i64>,
+        has_cached_review: bool,
+        engine_available: bool,
+    ) -> Option<u64> {
+        let gid = selected_game_id?;
+        if engine_available
+            && !has_cached_review
+            && self.active_job.is_none()
+            && self.pending_auto_game_id == Some(gid)
+        {
+            self.next_run_id += 1;
+            let run_id = self.next_run_id;
+            self.active_job = Some((run_id, gid));
+            self.pending_auto_game_id = None;
+            Some(run_id)
+        } else {
+            None
         }
     }
 }
@@ -100,8 +205,9 @@ enum AppEvent {
         elapsed_ms: u64,
         from_header: bool,
     },
-    ReviewProgress(i64, ReviewProgress),
+    ReviewProgress(u64, i64, ReviewProgress),
     ReviewFinished {
+        run_id: u64,
         game_id: i64,
         result: Result<(GameReview, usize), String>,
     },
@@ -168,12 +274,16 @@ pub struct TotoFishApp {
     audio: AudioPlayer,
     settings: EngineSettings,
     engine_status: EngineStatus,
+    engine_installing: bool,
+    engine_install_status: Option<String>,
+    auto_install_attempted: bool,
     pieces: PieceTextures,
     logo_dark: egui::TextureHandle,
     logo_light: egui::TextureHandle,
     logo_hero_dark: egui::TextureHandle,
     logo_hero_light: egui::TextureHandle,
     ui_theme: UiTheme,
+    theme_transition: Option<ThemeTransition>,
     syncing_now: bool,
     sync_notice: Option<(Instant, bool, String)>,
 
@@ -200,7 +310,7 @@ pub struct TotoFishApp {
 
     review_mode: ReviewMode,
     review_depth: u32,
-    is_reviewing: bool,
+    review_trigger: ReviewTriggerState,
     review_progress: Option<ReviewProgress>,
     review_error: Option<String>,
     review_cancel: Option<Arc<AtomicBool>>,
@@ -275,12 +385,16 @@ impl TotoFishApp {
             audio,
             settings,
             engine_status: EngineStatus::default(),
+            engine_installing: false,
+            engine_install_status: None,
+            auto_install_attempted: false,
             pieces,
             logo_dark,
             logo_light,
             logo_hero_dark,
             logo_hero_light,
             ui_theme: persisted.ui_theme,
+            theme_transition: None,
             syncing_now: false,
             sync_notice: None,
             tx,
@@ -294,18 +408,14 @@ impl TotoFishApp {
             base_moves: Vec::new(),
             active_review: None,
             current_ply: 0,
-            orientation: if persisted.orientation_black {
-                Color::Black
-            } else {
-                Color::White
-            },
+            orientation: Color::White,
             variation: None,
             standalone_fen: None,
             analyze_board: BoardInteraction::default(),
             autoplay: false,
             autoplay_next_at: None,
             autoplay_speed_idx: 1,
-            is_reviewing: false,
+            review_trigger: ReviewTriggerState::default(),
             review_progress: None,
             review_error: None,
             review_cancel: None,
@@ -332,7 +442,7 @@ impl TotoFishApp {
         app.refresh_engine_status_async(&cc.egui_ctx);
         app.refresh_diagnostics();
         if let Some(first_id) = app.games.first().map(|g| g.id) {
-            app.open_game(first_id, 0);
+            app.open_game(first_id, 0, None);
         }
         app.active_view = AppView::Home;
         app
@@ -345,26 +455,17 @@ impl TotoFishApp {
         let engine = self.engine.clone();
         let ctx_c = ctx.clone();
         std::thread::spawn(move || {
-            let status = match detect_stockfish(configured.as_deref(), Some(&bin_dir)) {
-                Some(path) => match verify_stockfish(&path) {
-                    Ok(info) => {
-                        engine.warm_pool_async();
-                        EngineStatus {
-                            available: true,
-                            path: Some(info.path),
-                            name: Some(info.name),
-                            author: Some(info.author),
-                            error: None,
-                        }
+            let status = match detect_and_verify_stockfish(configured.as_deref(), Some(&bin_dir)) {
+                Some(info) => {
+                    engine.warm_pool_async();
+                    EngineStatus {
+                        available: true,
+                        path: Some(info.path),
+                        name: Some(info.name),
+                        author: Some(info.author),
+                        error: None,
                     }
-                    Err(e) => EngineStatus {
-                        available: false,
-                        path: Some(path.to_string_lossy().to_string()),
-                        name: None,
-                        author: None,
-                        error: Some(e.to_string()),
-                    },
-                },
+                }
                 None => EngineStatus {
                     available: false,
                     path: None,
@@ -462,25 +563,50 @@ impl TotoFishApp {
         self.diagnostics_state.dirty = false;
     }
 
-    fn open_game(&mut self, game_id: i64, ply: usize) {
+    fn orientation_for_game(&self, game: &GameRecord) -> Color {
+        let cc = self.settings.default_chesscom_user.trim();
+        let li = self.settings.default_lichess_user.trim();
+        board_orientation_for_game(&game.white_player, &game.black_player, &[cc, li])
+    }
+
+    fn open_game(&mut self, game_id: i64, ply: usize, ctx: Option<&egui::Context>) {
         if let Ok(Some(game)) = self.store.get_game(game_id) {
-            self.base_moves = parse_pgn_games(&game.pgn, &game.source)
-                .into_iter()
-                .next()
-                .map(|p| p.moves)
-                .unwrap_or_default();
-            self.active_review = self.store.get_latest_review(game_id).ok().flatten();
-            let max_ply = self.total_plies();
-            self.current_ply = ply.min(max_ply);
-            self.selected_game = Some(game);
-            self.variation = None;
-            self.standalone_fen = None;
-            self.stop_autoplay();
-            self.review_error = None;
-            self.analyze_board.clear_annotations();
-            self.review_panel.explorer.invalidate();
-            self.review_panel.export_status = None;
+            let is_same_game = self.selected_game.as_ref().map(|g| g.id) == Some(game_id);
+            if !is_same_game {
+                self.base_moves = parse_pgn_games(&game.pgn, &game.source)
+                    .into_iter()
+                    .next()
+                    .map(|p| p.moves)
+                    .unwrap_or_default();
+                self.active_review = self.store.get_latest_review(game_id).ok().flatten();
+                self.orientation = self.orientation_for_game(&game);
+                let max_ply = self.total_plies();
+                self.current_ply = ply.min(max_ply);
+                self.selected_game = Some(game);
+                self.variation = None;
+                self.standalone_fen = None;
+                self.stop_autoplay();
+                self.review_error = None;
+                self.analyze_board.clear_annotations();
+                self.review_panel.explorer.invalidate();
+                self.review_panel.export_status = None;
+            } else {
+                // Keep manual Flip override when re-clicking the same match.
+                if self.active_review.is_none() {
+                    self.active_review = self.store.get_latest_review(game_id).ok().flatten();
+                }
+                if ply > 0 {
+                    let max_ply = self.total_plies();
+                    self.current_ply = ply.min(max_ply);
+                    self.variation = None;
+                    self.standalone_fen = None;
+                    self.stop_autoplay();
+                }
+            }
             self.active_view = AppView::Analyze;
+            if let Some(ctx) = ctx {
+                self.maybe_auto_review_selected(ctx);
+            }
         }
     }
 
@@ -701,14 +827,20 @@ impl TotoFishApp {
         });
     }
 
-    fn start_review(&mut self, ctx: &egui::Context) {
-        let Some(game) = self.selected_game.clone() else { return };
-        if self.is_reviewing || !self.engine_status.available {
-            return;
+    fn spawn_review_job(
+        &mut self,
+        ctx: &egui::Context,
+        game: GameRecord,
+        run_id: u64,
+        cancel_previous: bool,
+    ) {
+        if cancel_previous {
+            if let Some(flag) = self.review_cancel.take() {
+                flag.store(true, Ordering::Relaxed);
+            }
         }
         let cancel = Arc::new(AtomicBool::new(false));
         self.review_cancel = Some(Arc::clone(&cancel));
-        self.is_reviewing = true;
         self.review_error = None;
         self.review_progress = Some(ReviewProgress {
             done: 0,
@@ -740,17 +872,159 @@ impl TotoFishApp {
                 depth_override,
                 Some(&cancel),
                 |p| {
-                    let _ = tx.send(AppEvent::ReviewProgress(gid, p));
+                    let _ = tx.send(AppEvent::ReviewProgress(run_id, gid, p));
                     ctx_c.request_repaint();
                 },
             )
             .map_err(|e| e.to_string());
             let _ = tx.send(AppEvent::ReviewFinished {
+                run_id,
                 game_id: gid,
                 result: res,
             });
             ctx_c.request_repaint();
         });
+    }
+
+    fn start_review(&mut self, ctx: &egui::Context) {
+        let Some(game) = self.selected_game.clone() else { return };
+        if let Some((run_id, cancel_previous)) = self
+            .review_trigger
+            .begin_manual_review(game.id, self.engine_status.available)
+        {
+            self.spawn_review_job(ctx, game, run_id, cancel_previous);
+        }
+    }
+
+    fn maybe_auto_review_selected(&mut self, ctx: &egui::Context) {
+        let Some(game) = self.selected_game.clone() else { return };
+        let has_cached = self.active_review.is_some();
+        match self.review_trigger.decide_on_game_select(
+            game.id,
+            has_cached,
+            self.engine_status.available,
+        ) {
+            AutoReviewDecision::LoadCached { cancel_previous } => {
+                if cancel_previous {
+                    if let Some(flag) = self.review_cancel.take() {
+                        flag.store(true, Ordering::Relaxed);
+                    }
+                    self.review_progress = None;
+                }
+            }
+            AutoReviewDecision::AlreadyRunning => {}
+            AutoReviewDecision::StartReview {
+                run_id,
+                cancel_previous,
+            } => {
+                self.spawn_review_job(ctx, game, run_id, cancel_previous);
+            }
+            AutoReviewDecision::DeferredUntilEngineReady => {}
+        }
+    }
+
+    fn maybe_start_pending_review(&mut self, ctx: &egui::Context) {
+        let selected_id = self.selected_game.as_ref().map(|g| g.id);
+        let has_cached = self.active_review.is_some();
+        if let Some(run_id) = self.review_trigger.take_pending_if_ready(
+            selected_id,
+            has_cached,
+            self.engine_status.available,
+        ) {
+            if let Some(game) = self.selected_game.clone() {
+                self.spawn_review_job(ctx, game, run_id, false);
+            }
+        }
+    }
+
+    fn start_stockfish_install(&mut self, ctx: &egui::Context) {
+        if self.engine_installing {
+            return;
+        }
+        self.engine_installing = true;
+        self.engine_install_status = Some("Downloading Stockfish...".to_string());
+        self.settings_modal.installing = true;
+        self.settings_modal.install_progress = "Querying latest Stockfish release...".to_string();
+        self.settings_modal.error = None;
+        self.settings_modal.status = None;
+        let bin_dir = self.paths.bin_dir.clone();
+        let tx = self.tx.clone();
+        let ctx_c = ctx.clone();
+        std::thread::spawn(move || {
+            let res = install_stockfish(&bin_dir, |msg| {
+                let _ = tx.send(AppEvent::InstallProgress(msg.to_string()));
+                ctx_c.request_repaint();
+            });
+            match res {
+                Ok(info) => {
+                    let _ = tx.send(AppEvent::InstallFinished(Ok(EngineStatus {
+                        available: true,
+                        path: Some(info.path),
+                        name: Some(info.name),
+                        author: Some(info.author),
+                        error: None,
+                    })));
+                }
+                Err(e) => {
+                    let _ = tx.send(AppEvent::InstallFinished(Err(e.to_string())));
+                }
+            }
+            ctx_c.request_repaint();
+        });
+    }
+
+    fn render_theme_transition_overlay(&mut self, ctx: &egui::Context) {
+        let Some(mut tr) = self.theme_transition else {
+            return;
+        };
+        let viewport = ctx.content_rect();
+        let elapsed_ms = tr.started_at.elapsed().as_secs_f32() * 1000.0;
+        let (phase, _prog, radius, alpha) =
+            theme_transition_sample(elapsed_ms, tr.origin, viewport);
+        let target_pal = match tr.target {
+            UiTheme::Dark => Palette::dark(),
+            UiTheme::Light => Palette::light(),
+        };
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("theme_reveal_overlay"),
+        ));
+
+        match phase {
+            ThemeTransitionPhase::Expanding => {
+                painter.circle_filled(tr.origin, radius, target_pal.bg_base);
+                painter.circle_stroke(
+                    tr.origin,
+                    radius,
+                    egui::Stroke::new(1.5, target_pal.border),
+                );
+                self.theme_transition = Some(tr);
+                ctx.request_repaint();
+            }
+            ThemeTransitionPhase::Settling => {
+                if !tr.committed {
+                    self.ui_theme = tr.target;
+                    apply_theme(ctx, tr.target);
+                    tr.committed = true;
+                }
+                let fill = egui::Color32::from_rgba_unmultiplied(
+                    target_pal.bg_base.r(),
+                    target_pal.bg_base.g(),
+                    target_pal.bg_base.b(),
+                    alpha,
+                );
+                painter.rect_filled(viewport, egui::CornerRadius::ZERO, fill);
+                self.theme_transition = Some(tr);
+                ctx.request_repaint();
+            }
+            ThemeTransitionPhase::Done => {
+                if !tr.committed {
+                    self.ui_theme = tr.target;
+                    apply_theme(ctx, tr.target);
+                }
+                self.theme_transition = None;
+            }
+        }
     }
 
     fn start_deep_review(&mut self, ctx: &egui::Context) {
@@ -902,14 +1176,26 @@ impl TotoFishApp {
             match ev {
                 AppEvent::EngineStatus(s) => {
                     self.engine_status = s;
+                    if !self.engine_status.available
+                        && !self.engine_installing
+                        && !self.auto_install_attempted
+                    {
+                        self.auto_install_attempted = true;
+                        self.start_stockfish_install(ctx);
+                    } else if self.engine_status.available {
+                        self.maybe_start_pending_review(ctx);
+                    }
                 }
                 AppEvent::InstallProgress(msg) => {
+                    self.engine_install_status = Some(msg.clone());
                     self.settings_modal.install_progress = msg;
                 }
                 AppEvent::InstallFinished(res) => {
+                    self.engine_installing = false;
                     self.settings_modal.installing = false;
                     match res {
                         Ok(st) => {
+                            self.engine_install_status = None;
                             self.engine_status = st.clone();
                             self.settings.stockfish_path = st.path.clone();
                             self.settings_modal.stockfish_path_text =
@@ -920,8 +1206,11 @@ impl TotoFishApp {
                             self.settings_modal.status =
                                 Some(format!("Installed {}", st.name.unwrap_or_else(|| "Stockfish".into())));
                             self.settings_modal.error = None;
+                            self.maybe_start_pending_review(ctx);
                         }
                         Err(err) => {
+                            self.engine_install_status = Some(format!("Engine failed: {}", err));
+                            self.engine_status.error = Some(err.clone());
                             self.settings_modal.error = Some(err);
                         }
                     }
@@ -977,21 +1266,29 @@ impl TotoFishApp {
                         self.refresh_diagnostics();
                         if !from_header {
                             if let Some(id) = first_game_id {
-                                self.open_game(id, 0);
+                                self.open_game(id, 0, Some(ctx));
                                 self.import_modal.open = false;
                             }
                         }
                     }
                 }
-                AppEvent::ReviewProgress(gid, p) => {
-                    if self.selected_game.as_ref().map(|g| g.id) == Some(gid) {
+                AppEvent::ReviewProgress(run_id, gid, p) => {
+                    if self.review_trigger.active_job == Some((run_id, gid))
+                        && self.selected_game.as_ref().map(|g| g.id) == Some(gid)
+                    {
                         self.review_progress = Some(p);
                     }
                 }
-                AppEvent::ReviewFinished { game_id, result } => {
-                    self.is_reviewing = false;
-                    self.review_progress = None;
-                    self.review_cancel = None;
+                AppEvent::ReviewFinished {
+                    run_id,
+                    game_id,
+                    result,
+                } => {
+                    let is_current = self.review_trigger.on_review_finished(run_id);
+                    if is_current {
+                        self.review_progress = None;
+                        self.review_cancel = None;
+                    }
                     match result {
                         Ok((review, _drills)) => {
                             if self.selected_game.as_ref().map(|g| g.id) == Some(game_id) {
@@ -1002,7 +1299,9 @@ impl TotoFishApp {
                             self.drills_state.reload_drills(&self.store);
                         }
                         Err(err) => {
-                            self.review_error = Some(err);
+                            if is_current {
+                                self.review_error = Some(err);
+                            }
                         }
                     }
                 }
@@ -1357,6 +1656,12 @@ impl TotoFishApp {
                             if view == AppView::Home {
                                 self.home_state.refresh(&self.store);
                             }
+                            if view == AppView::Analyze
+                                && self.selected_game.is_some()
+                                && self.active_review.is_none()
+                            {
+                                self.maybe_auto_review_selected(ctx);
+                            }
                             if view == AppView::Academy {
                                 self.academy_state.refresh_all(&self.store);
                             }
@@ -1381,13 +1686,23 @@ impl TotoFishApp {
                             self.settings_modal.open = true;
                         }
 
-                        // One-click Moon / Sun theme icon toggle
-                        if paint_theme_icon_button(ui, self.ui_theme, p) {
-                            self.ui_theme = match self.ui_theme {
+                        // Permanent Moon icon with circular expanding theme transition
+                        if let Some(origin) = paint_theme_icon_button(ui, self.ui_theme, p) {
+                            let base_theme = self
+                                .theme_transition
+                                .map(|t| t.target)
+                                .unwrap_or(self.ui_theme);
+                            let target = match base_theme {
                                 UiTheme::Dark => UiTheme::Light,
                                 UiTheme::Light => UiTheme::Dark,
                             };
-                            apply_theme(ctx, self.ui_theme);
+                            self.theme_transition = Some(ThemeTransition {
+                                origin,
+                                target,
+                                started_at: Instant::now(),
+                                committed: false,
+                            });
+                            ctx.request_repaint();
                         }
 
                         // Import modal trigger
@@ -1448,28 +1763,88 @@ impl TotoFishApp {
                             }
                         }
 
-                        // Compact engine status dot
-                        let (dot_col, dot_tip) = if self.engine_status.available {
-                            (
-                                p.green,
-                                self.engine_status
-                                    .name
-                                    .as_deref()
-                                    .unwrap_or("Stockfish ready"),
-                            )
+                        // Compact engine status dot with non-blocking install progress and retry
+                        if self.engine_installing {
+                            let msg = self
+                                .engine_install_status
+                                .as_deref()
+                                .unwrap_or("Setting up Stockfish...");
+                            let lbl_resp = ui.add(
+                                egui::Button::new(
+                                    egui::RichText::new(msg).color(p.amber).size(11.0),
+                                )
+                                .frame(false),
+                            );
+                            if lbl_resp
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text("Installing Stockfish in background - click for details")
+                                .clicked()
+                            {
+                                self.settings_modal.sync_from(&self.settings);
+                                self.settings_modal.open = true;
+                            }
+                            let (dr, dresp) =
+                                ui.allocate_exact_size(egui::vec2(14.0, 18.0), egui::Sense::click());
+                            ui.painter().circle_filled(dr.center(), 4.2, p.amber);
+                            if dresp
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(msg)
+                                .clicked()
+                            {
+                                self.settings_modal.sync_from(&self.settings);
+                                self.settings_modal.open = true;
+                            }
+                        } else if self.engine_status.available {
+                            let dot_tip = self
+                                .engine_status
+                                .name
+                                .as_deref()
+                                .unwrap_or("Stockfish ready");
+                            let (dr, dresp) =
+                                ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
+                            ui.painter().circle_filled(dr.center(), 4.2, p.green);
+                            if dresp
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(dot_tip)
+                                .clicked()
+                            {
+                                self.settings_modal.sync_from(&self.settings);
+                                self.settings_modal.open = true;
+                            }
                         } else {
-                            (p.accent, "Stockfish engine missing - click to configure")
-                        };
-                        let (dr, dresp) =
-                            ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
-                        ui.painter().circle_filled(dr.center(), 4.2, dot_col);
-                        if dresp
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text(dot_tip)
-                            .clicked()
-                        {
-                            self.settings_modal.sync_from(&self.settings);
-                            self.settings_modal.open = true;
+                            let err_tip = self
+                                .engine_status
+                                .error
+                                .clone()
+                                .unwrap_or_else(|| {
+                                    "Stockfish missing - click to retry auto-download".to_string()
+                                });
+                            let retry_resp = ui.add(
+                                egui::Button::new(
+                                    egui::RichText::new("Retry engine")
+                                        .color(p.accent)
+                                        .size(11.0)
+                                        .strong(),
+                                )
+                                .frame(false),
+                            );
+                            let retry_clicked = retry_resp
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(&err_tip)
+                                .clicked();
+                            let (dr, dresp) =
+                                ui.allocate_exact_size(egui::vec2(14.0, 18.0), egui::Sense::click());
+                            ui.painter().circle_filled(dr.center(), 4.2, p.accent);
+                            let dot_clicked = dresp
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(&err_tip)
+                                .clicked();
+                            if retry_clicked {
+                                self.start_stockfish_install(ctx);
+                            } else if dot_clicked {
+                                self.settings_modal.sync_from(&self.settings);
+                                self.settings_modal.open = true;
+                            }
                         }
                     });
                 });
@@ -1628,7 +2003,7 @@ impl TotoFishApp {
                         self.refresh_games();
                         self.refresh_diagnostics();
                     } else if let Some(id) = open_id {
-                        self.open_game(id, 0);
+                        self.open_game(id, 0, Some(ctx));
                     }
                 });
         } else {
@@ -1636,7 +2011,7 @@ impl TotoFishApp {
                 .exact_size(32.0)
                 .frame(
                     egui::Frame::new()
-                        .fill(BG_SURFACE)
+                        .fill(p.bg_surface)
                         .stroke(egui::Stroke::NONE)
                         .inner_margin(egui::Margin::same(4)),
                 )
@@ -1716,7 +2091,7 @@ impl TotoFishApp {
                     engine_available: self.engine_status.available,
                     review_mode: self.review_mode,
                     review_depth: self.review_depth,
-                    is_reviewing: self.is_reviewing,
+                    is_reviewing: self.review_trigger.is_reviewing(),
                     review_progress: self.review_progress.as_ref(),
                     review_error: self.review_error.as_deref(),
                     is_deep_reviewing: self.is_deep_reviewing,
@@ -1744,6 +2119,8 @@ impl TotoFishApp {
                     self.start_review(ctx);
                 }
                 if act.cancel_review {
+                    self.review_trigger.on_cancel_requested();
+                    self.review_progress = None;
                     if let Some(flag) = self.review_cancel.take() {
                         flag.store(true, Ordering::Relaxed);
                     }
@@ -1761,7 +2138,7 @@ impl TotoFishApp {
                 }
                 if let Some((gid, ply)) = act.open_game_move {
                     self.stop_autoplay();
-                    self.open_game(gid, ply);
+                    self.open_game(gid, ply, Some(ctx));
                 }
                 if let Some(uci) = act.play_explorer_uci {
                     self.stop_autoplay();
@@ -1799,7 +2176,7 @@ impl TotoFishApp {
             });
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG_BASE).inner_margin(egui::Margin::same(10)))
+            .frame(egui::Frame::new().fill(p.bg_base).inner_margin(egui::Margin::same(10)))
             .show(ui, |ui| {
                 let badge_ref = grade_badge.as_ref().map(|(sq, cls)| (*sq, cls.as_str()));
                 let can_next = self.current_ply < self.total_plies();
@@ -2160,6 +2537,12 @@ impl TotoFishApp {
         match action {
             SettingsAction::None => {}
             SettingsAction::Save(new_settings) => {
+                let user_changed = !new_settings
+                    .default_chesscom_user
+                    .eq_ignore_ascii_case(&self.settings.default_chesscom_user)
+                    || !new_settings
+                        .default_lichess_user
+                        .eq_ignore_ascii_case(&self.settings.default_lichess_user);
                 let _ = self.store.update_settings(&new_settings.to_settings_map());
                 self.audio.set_muted(new_settings.sound_muted);
                 self.review_mode = new_settings.review_mode;
@@ -2167,6 +2550,11 @@ impl TotoFishApp {
                 self.deep_target_depth = new_settings.deep_depth;
                 self.deep_multipv = new_settings.deep_multipv;
                 self.settings = new_settings.clone();
+                if user_changed {
+                    if let Some(ref game) = self.selected_game {
+                        self.orientation = self.orientation_for_game(game);
+                    }
+                }
                 self.engine.reconfigure(new_settings);
                 self.refresh_diagnostics();
                 self.refresh_engine_status_async(ctx);
@@ -2174,33 +2562,7 @@ impl TotoFishApp {
                 self.settings_modal.error = None;
             }
             SettingsAction::InstallStockfish => {
-                self.settings_modal.installing = true;
-                self.settings_modal.error = None;
-                self.settings_modal.status = None;
-                let bin_dir = self.paths.bin_dir.clone();
-                let tx = self.tx.clone();
-                let ctx_c = ctx.clone();
-                std::thread::spawn(move || {
-                    let res = install_stockfish(&bin_dir, |msg| {
-                        let _ = tx.send(AppEvent::InstallProgress(msg.to_string()));
-                        ctx_c.request_repaint();
-                    });
-                    match res {
-                        Ok(info) => {
-                            let _ = tx.send(AppEvent::InstallFinished(Ok(EngineStatus {
-                                available: true,
-                                path: Some(info.path),
-                                name: Some(info.name),
-                                author: Some(info.author),
-                                error: None,
-                            })));
-                        }
-                        Err(e) => {
-                            let _ = tx.send(AppEvent::InstallFinished(Err(e.to_string())));
-                        }
-                    }
-                    ctx_c.request_repaint();
-                });
+                self.start_stockfish_install(ctx);
             }
             SettingsAction::TestLlm(draft) => {
                 self.settings_modal.testing_llm = true;
@@ -2251,12 +2613,12 @@ fn paint_gear_icon_button(ui: &mut egui::Ui, p: crate::ui::theme::Palette) -> bo
         .clicked()
 }
 
-/// Crisp vector Moon / Sun icon button for one-click theme switching.
+/// Crisp vector Moon icon button for one-click theme switching (stays a Moon in both modes).
 fn paint_theme_icon_button(
     ui: &mut egui::Ui,
     theme: UiTheme,
     p: crate::ui::theme::Palette,
-) -> bool {
+) -> Option<egui::Pos2> {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::click());
     let hovered = resp.hovered();
     let bg = if hovered { p.bg_elevated } else { egui::Color32::TRANSPARENT };
@@ -2265,31 +2627,25 @@ fn paint_theme_icon_button(
     painter.rect_filled(rect, egui::CornerRadius::same(8), bg);
 
     let c = rect.center();
-    if theme == UiTheme::Dark {
-        // Show Sun icon to switch to Light mode
-        painter.circle_stroke(c, 3.8, egui::Stroke::new(1.6, fg));
-        for i in 0..8 {
-            let a = (i as f32) * std::f32::consts::TAU / 8.0;
-            let p0 = c + egui::vec2(a.cos() * 5.6, a.sin() * 5.6);
-            let p1 = c + egui::vec2(a.cos() * 7.6, a.sin() * 7.6);
-            painter.line_segment([p0, p1], egui::Stroke::new(1.5, fg));
-        }
-    } else {
-        // Show crescent Moon icon to switch to Dark mode
-        painter.circle_filled(c, 6.2, fg);
-        let cutout = c + egui::vec2(2.8, -2.0);
-        let cut_bg = if hovered { p.bg_elevated } else { p.bg_base };
-        painter.circle_filled(cutout, 5.2, cut_bg);
-    }
+    painter.circle_filled(c, 6.2, fg);
+    let cutout = c + egui::vec2(2.8, -2.0);
+    let cut_bg = if hovered { p.bg_elevated } else { p.bg_base };
+    painter.circle_filled(cutout, 5.2, cut_bg);
 
     let tip = if theme == UiTheme::Dark {
         "Switch to Light theme"
     } else {
         "Switch to Dark theme"
     };
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    if resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(tip)
         .clicked()
+    {
+        Some(c)
+    } else {
+        None
+    }
 }
 
 impl eframe::App for TotoFishApp {
@@ -2321,7 +2677,7 @@ impl eframe::App for TotoFishApp {
                     };
                     let act = render_home_view(ui, &ctx, &self.home_state, &props);
                     if let Some(gid) = act.open_game_id {
-                        self.open_game(gid, 0);
+                        self.open_game(gid, 0, Some(&ctx));
                     }
                     if act.open_import {
                         self.import_modal.status = None;
@@ -2475,7 +2831,7 @@ impl eframe::App for TotoFishApp {
                             }
                         }
                         if let Some((gid, ply)) = act.inspect_move {
-                            self.open_game(gid, ply);
+                            self.open_game(gid, ply, Some(&ctx));
                         }
                         if let Some((fen, label, color)) = act.spar_blown_win {
                             self.drills_state.apply_sparring_seed(SparringSeed { fen, label, color });
@@ -2511,7 +2867,7 @@ impl eframe::App for TotoFishApp {
                         &mut self.drills_state,
                     );
                     if let Some((gid, ply)) = act.inspect_move {
-                        self.open_game(gid, ply);
+                        self.open_game(gid, ply, Some(&ctx));
                     }
                     if let Some(fen) = act.open_deep_fen {
                         self.standalone_fen = Some(fen.clone());
@@ -2559,14 +2915,18 @@ impl eframe::App for TotoFishApp {
             &self.paths.data_dir,
         );
         self.handle_settings_action(&ctx, set_act);
+
+        self.render_theme_transition_overlay(&ctx);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         let state = PersistedUiState {
             sidebar_collapsed: self.sidebar_collapsed,
-            orientation_black: self.orientation == Color::Black,
             deep_auto_follow: self.deep_auto_follow,
-            ui_theme: self.ui_theme,
+            ui_theme: self
+                .theme_transition
+                .map(|t| t.target)
+                .unwrap_or(self.ui_theme),
         };
         eframe::set_value(storage, eframe::APP_KEY, &state);
     }
@@ -2582,5 +2942,96 @@ impl eframe::App for TotoFishApp {
             flag.store(true, Ordering::Relaxed);
         }
         self.engine.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_review_starts_once_loads_cache_and_guards_duplicates() {
+        let mut st = ReviewTriggerState::default();
+
+        // unreviewed match starts immediately
+        let d1 = st.decide_on_game_select(10, false, true);
+        let run1 = match d1 {
+            AutoReviewDecision::StartReview {
+                run_id,
+                cancel_previous,
+            } => {
+                assert!(!cancel_previous);
+                run_id
+            }
+            other => panic!("expected StartReview, got {:?}", other),
+        };
+        assert!(st.is_reviewing_game(10));
+
+        // rapid re-click on the same unreviewed match must not duplicate
+        assert_eq!(
+            st.decide_on_game_select(10, false, true),
+            AutoReviewDecision::AlreadyRunning
+        );
+        assert!(st.begin_manual_review(10, true).is_none());
+
+        // switching to unreviewed match 20 cancels match 10 and starts a new run
+        let d2 = st.decide_on_game_select(20, false, true);
+        let run2 = match d2 {
+            AutoReviewDecision::StartReview {
+                run_id,
+                cancel_previous,
+            } => {
+                assert!(cancel_previous);
+                assert_ne!(run_id, run1);
+                run_id
+            }
+            other => panic!("expected StartReview, got {:?}", other),
+        };
+
+        // stale completion from match 10 must be ignored
+        assert!(!st.on_review_finished(run1));
+        assert!(st.is_reviewing_game(20));
+
+        // switching to cached match 30 cancels active review and loads cache
+        assert_eq!(
+            st.decide_on_game_select(30, true, true),
+            AutoReviewDecision::LoadCached {
+                cancel_previous: true
+            }
+        );
+        assert!(!st.is_reviewing());
+        assert!(!st.on_review_finished(run2));
+
+        // manual re-review still works on cached match 30
+        let manual = st.begin_manual_review(30, true);
+        assert!(manual.is_some());
+        let (run3, cancel_prev) = manual.unwrap();
+        assert!(!cancel_prev);
+        assert!(st.is_reviewing_game(30));
+        assert!(st.on_review_finished(run3));
+        assert!(!st.is_reviewing());
+    }
+
+    #[test]
+    fn auto_review_defers_while_engine_installing_and_respects_stop() {
+        let mut st = ReviewTriggerState::default();
+
+        // selecting unreviewed match before engine is ready defers until ready
+        assert_eq!(
+            st.decide_on_game_select(42, false, false),
+            AutoReviewDecision::DeferredUntilEngineReady
+        );
+        assert_eq!(st.pending_auto_game_id, Some(42));
+        assert!(st.take_pending_if_ready(Some(42), false, false).is_none());
+
+        // once engine finishes installing, pending match starts automatically once
+        let started = st.take_pending_if_ready(Some(42), false, true);
+        assert!(started.is_some());
+        assert!(st.take_pending_if_ready(Some(42), false, true).is_none());
+
+        // stopping cancels active and pending jobs
+        st.on_cancel_requested();
+        assert!(!st.is_reviewing());
+        assert!(st.pending_auto_game_id.is_none());
     }
 }
