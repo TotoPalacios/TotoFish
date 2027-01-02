@@ -63,6 +63,7 @@ pub struct DrillsViewState {
     drill_pv_step: usize,
     drill_solved: bool,
     drill_failed_once: bool,
+    drill_attempt_recorded: bool,
     show_hint: bool,
     show_solution: bool,
     drill_banner: Option<(i8, String)>, // -1 bad, 0 neutral, 1 ok
@@ -115,6 +116,7 @@ impl DrillsViewState {
             drill_pv_step: 0,
             drill_solved: false,
             drill_failed_once: false,
+            drill_attempt_recorded: false,
             show_hint: false,
             show_solution: false,
             drill_banner: None,
@@ -250,6 +252,7 @@ impl DrillsViewState {
                 self.drill_pv_step = 0;
                 self.drill_solved = false;
                 self.drill_failed_once = false;
+                self.drill_attempt_recorded = false;
                 self.show_hint = false;
                 self.show_solution = false;
                 let side = d
@@ -270,7 +273,141 @@ impl DrillsViewState {
                 self.drill_fen = STARTING_FEN.to_string();
                 self.drill_last_move = None;
                 self.drill_banner = None;
+                self.drill_attempt_recorded = false;
             }
+        }
+    }
+
+    pub fn can_move_on_board(&self) -> bool {
+        self.current_drill().is_some() && !self.drill_solved
+    }
+
+    /// Reveals the solution arrow and banner while leaving the board interactive
+    /// so the user can still play through the solution move. Records the failed
+    /// SRS attempt once immediately so playing the revealed move cannot inflate ease/reps.
+    pub fn reveal_solution(&mut self, store: &Store) {
+        if self.drill_solved || self.show_solution {
+            return;
+        }
+        let Some(d) = self.current_drill().cloned() else {
+            return;
+        };
+        self.drill_failed_once = true;
+        self.show_hint = false;
+        self.show_solution = true;
+        let best_txt = d.best_san.as_deref().unwrap_or(&d.solution_uci);
+        self.drill_banner = Some((
+            -1,
+            if self.sub_tab == DrillsSubTab::Srs {
+                format!(
+                    "Solution: {} (pv gap +{:.0} win%).",
+                    best_txt,
+                    d.pv_gap_win.unwrap_or(0.0)
+                )
+            } else {
+                format!("Solution: {}", best_txt)
+            },
+        ));
+        if !self.drill_attempt_recorded {
+            self.record_attempt(store, false);
+            self.drill_attempt_recorded = true;
+        }
+    }
+
+    /// Applies a legal user move on the active drill board.
+    /// Returns `true` if auto-advance was scheduled so the UI can wake its repaint loop.
+    pub fn submit_user_move(
+        &mut self,
+        store: &Store,
+        audio: &AudioPlayer,
+        pm: crate::ui::board::PendingMove,
+        now: Instant,
+    ) -> bool {
+        if self.drill_solved {
+            return false;
+        }
+        let Some(d) = self.current_drill().cloned() else {
+            return false;
+        };
+        let Ok(mut board) = parse_fen(&self.drill_fen) else {
+            return false;
+        };
+        let Some(mv) = find_legal_move(&board, pm.from, pm.to, pm.promotion) else {
+            return false;
+        };
+        let san = move_to_san(&board, mv);
+        let played_uci = mv.to_uci(CastlingMode::Standard).to_string();
+        let expected_uci = d
+            .solution_pv
+            .get(self.drill_pv_step)
+            .map(String::as_str)
+            .unwrap_or(d.solution_uci.as_str());
+
+        if played_uci == expected_uci
+            || played_uci[..4] == expected_uci[..4.min(expected_uci.len())]
+        {
+            board.play_unchecked(mv);
+            let mut next_fen = pos_to_fen(&board);
+            let mut next_last = split_uci(&played_uci);
+            let mut next_step = self.drill_pv_step + 1;
+
+            if next_step == 1 {
+                if let Some(reply_uci) = d.solution_pv.get(1) {
+                    if let Some(rm) = uci_to_move(&board, reply_uci) {
+                        board.play_unchecked(rm);
+                        next_fen = pos_to_fen(&board);
+                        next_last = split_uci(reply_uci);
+                        next_step += 1;
+                    }
+                }
+            }
+
+            self.drill_fen = next_fen;
+            self.drill_last_move = next_last;
+            self.drill_pv_step = next_step;
+            self.show_hint = false;
+            self.show_solution = false;
+
+            let finished = next_step >= d.solution_pv.len().min(3) || next_step == 1;
+            if finished {
+                audio.play(SoundKind::Correct);
+                self.drill_solved = true;
+                let best_txt = d.best_san.as_deref().unwrap_or(expected_uci);
+                if !self.drill_attempt_recorded {
+                    self.record_attempt(store, !self.drill_failed_once);
+                    self.drill_attempt_recorded = true;
+                }
+                let is_last = self.sub_tab == DrillsSubTab::Srs
+                    && self.srs_index + 1 >= self.drills.len();
+                let banner = if self.drill_failed_once {
+                    if is_last {
+                        format!("Solution played ({}). Queue complete.", best_txt)
+                    } else {
+                        format!("Solution played ({}).", best_txt)
+                    }
+                } else if is_last {
+                    format!("Correct ({}). Queue complete.", best_txt)
+                } else {
+                    format!("Correct. Best move was {}.", best_txt)
+                };
+                self.drill_banner = Some((1, banner));
+                // Schedule auto-advance even if the user revealed or missed once before finishing.
+                return self.schedule_auto_advance(now);
+            } else {
+                audio.play_san(Some(&san));
+                self.drill_banner = Some((0, "Good move. Find the follow-up.".to_string()));
+                false
+            }
+        } else {
+            audio.play(SoundKind::Wrong);
+            self.drill_failed_once = true;
+            let msg = if self.show_solution {
+                format!("Not {}. Follow the green arrow to play the solution.", san)
+            } else {
+                format!("Not {}. Try again or click Hint.", san)
+            };
+            self.drill_banner = Some((-1, msg));
+            false
         }
     }
 
@@ -966,22 +1103,13 @@ fn render_puzzle_workspace(
                                         st.show_hint = true;
                                     }
                                     if ui
-                                        .add_enabled(!st.drill_solved, egui::Button::new("Show Solution"))
+                                        .add_enabled(
+                                            !st.drill_solved && !st.show_solution,
+                                            egui::Button::new("Show Solution"),
+                                        )
                                         .clicked()
                                     {
-                                        st.drill_failed_once = true;
-                                        st.show_hint = false;
-                                        st.show_solution = true;
-                                        st.drill_solved = true;
-                                        st.drill_banner = Some((
-                                            -1,
-                                            format!(
-                                                "Solution: {} (pv gap +{:.0} win%).",
-                                                d.best_san.as_deref().unwrap_or(&d.solution_uci),
-                                                d.pv_gap_win.unwrap_or(0.0)
-                                            ),
-                                        ));
-                                        st.record_attempt(store, false);
+                                        st.reveal_solution(store);
                                     }
                                     if ui
                                         .add_enabled(
@@ -1105,7 +1233,7 @@ fn render_puzzle_workspace(
                             }
                         });
 
-                        if let (Some(ref cyc), Some(ref d)) = (st.active_cycle.clone(), active_drill.clone()) {
+                        if let (Some(ref cyc), Some(ref _d)) = (st.active_cycle.clone(), active_drill.clone()) {
                             if cyc.status == "active" {
                                 ui.add_space(6.0);
                                 subtle_card_frame().show(ui, |ui| {
@@ -1138,19 +1266,14 @@ fn render_puzzle_workspace(
                                         if ui.button("Hint").clicked() {
                                             st.show_hint = true;
                                         }
-                                        if ui.button("Skip / Reveal").clicked() {
-                                            st.drill_failed_once = true;
-                                            st.show_hint = false;
-                                            st.show_solution = true;
-                                            st.drill_solved = true;
-                                            st.drill_banner = Some((
-                                                -1,
-                                                format!(
-                                                    "Solution: {}",
-                                                    d.best_san.as_deref().unwrap_or(&d.solution_uci)
-                                                ),
-                                            ));
-                                            st.record_attempt(store, false);
+                                        if ui
+                                            .add_enabled(
+                                                !st.drill_solved && !st.show_solution,
+                                                egui::Button::new("Skip / Reveal"),
+                                            )
+                                            .clicked()
+                                        {
+                                            st.reveal_solution(store);
                                         }
                                     });
                                 });
@@ -1274,7 +1397,7 @@ fn render_puzzle_workspace(
                     accuracy: None,
                     color: Color::Black,
                 },
-                can_move: active_drill.is_some() && !st.drill_solved,
+                can_move: st.can_move_on_board(),
                 is_exploring: false,
                 can_prev: st.sub_tab == DrillsSubTab::Srs && st.srs_index > 0,
                 can_next: st.sub_tab == DrillsSubTab::Srs && st.srs_index + 1 < st.drills.len(),
@@ -1295,79 +1418,9 @@ fn render_puzzle_workspace(
             }
 
             if let Some(pm) = b_act.user_move {
-                if let Some(ref d) = active_drill {
-                    if let Ok(mut board) = parse_fen(&st.drill_fen) {
-                        if let Some(mv) = find_legal_move(&board, pm.from, pm.to, pm.promotion) {
-                            let san = move_to_san(&board, mv);
-                            let played_uci = mv.to_uci(CastlingMode::Standard).to_string();
-                            let expected_uci = d
-                                .solution_pv
-                                .get(st.drill_pv_step)
-                                .map(String::as_str)
-                                .unwrap_or(d.solution_uci.as_str());
-
-                            if played_uci == expected_uci
-                                || played_uci[..4] == expected_uci[..4.min(expected_uci.len())]
-                            {
-                                board.play_unchecked(mv);
-                                let mut next_fen = pos_to_fen(&board);
-                                let mut next_last = split_uci(&played_uci);
-                                let mut next_step = st.drill_pv_step + 1;
-
-                                if next_step == 1 {
-                                    if let Some(reply_uci) = d.solution_pv.get(1) {
-                                        if let Some(rm) = uci_to_move(&board, reply_uci) {
-                                            board.play_unchecked(rm);
-                                            next_fen = pos_to_fen(&board);
-                                            next_last = split_uci(reply_uci);
-                                            next_step += 1;
-                                        }
-                                    }
-                                }
-
-                                st.drill_fen = next_fen;
-                                st.drill_last_move = next_last;
-                                st.drill_pv_step = next_step;
-                                st.show_hint = false;
-                                st.show_solution = false;
-
-                                let finished =
-                                    next_step >= d.solution_pv.len().min(3) || next_step == 1;
-                                if finished {
-                                    audio.play(SoundKind::Correct);
-                                    st.drill_solved = true;
-                                    let best_txt = d.best_san.as_deref().unwrap_or(expected_uci);
-                                    st.record_attempt(store, !st.drill_failed_once);
-                                    let is_last = st.sub_tab == DrillsSubTab::Srs
-                                        && st.srs_index + 1 >= st.drills.len();
-                                    let banner = if is_last {
-                                        format!("Correct ({}). Queue complete.", best_txt)
-                                    } else {
-                                        format!("Correct. Best move was {}.", best_txt)
-                                    };
-                                    st.drill_banner = Some((1, banner));
-                                    // Schedule auto-advance even if the user missed once before solving,
-                                    // and wake egui's reactive loop immediately so the timer fires without mouse input.
-                                    if st.schedule_auto_advance(Instant::now()) {
-                                        ui.ctx().request_repaint_after(
-                                            std::time::Duration::from_millis(80),
-                                        );
-                                    }
-                                } else {
-                                    audio.play_san(Some(&san));
-                                    st.drill_banner =
-                                        Some((0, "Good move. Find the follow-up.".to_string()));
-                                }
-                            } else {
-                                audio.play(SoundKind::Wrong);
-                                st.drill_failed_once = true;
-                                st.drill_banner = Some((
-                                    -1,
-                                    format!("Not {}. Try again or click Hint.", san),
-                                ));
-                            }
-                        }
-                    }
+                if st.submit_user_move(store, audio, pm, Instant::now()) {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(80));
                 }
             }
         });
@@ -1445,5 +1498,112 @@ mod tests {
         assert!(st.advance_next_srs_drill());
         assert_eq!(st.srs_index, 1);
         assert!(st.pending_advance_at.is_none());
+    }
+
+    fn seed_two_drills(store: &Store) -> (DrillItem, DrillItem) {
+        let pgn = "[Event \"Test\"]\n[White \"palaci0s\"]\n[Black \"opp\"]\n[Result \"1-0\"]\n\n1. e4 e5 2. Nf3 Nc6 1-0";
+        let parsed = crate::importers::pgn::parse_pgn_games(pgn, "chesscom").remove(0);
+        let (game, _) = store.upsert_game(&parsed).unwrap();
+        let make = |ply: usize| crate::models::DrillCandidate {
+            game_id: game.id,
+            ply,
+            fen: STARTING_FEN.to_string(),
+            solution_uci: "e2e4".to_string(),
+            solution_pv: vec!["e2e4".to_string()],
+            pv_gap_win: 21.0,
+            tactical_tags: vec!["blunder".to_string()],
+            player_color: "white".to_string(),
+            played_uci: Some("a2a3".to_string()),
+            played_san: Some("a3".to_string()),
+            best_san: Some("e4".to_string()),
+            classification: Some("blunder".to_string()),
+            headline: Some("drops a pawn".to_string()),
+        };
+        let (d1, _) = store.upsert_drill(&make(1)).unwrap();
+        let (d2, _) = store.upsert_drill(&make(2)).unwrap();
+        (d1, d2)
+    }
+
+    #[test]
+    fn show_solution_keeps_board_unlocked_advances_cleanly_and_preserves_srs_grading() {
+        let store = Store::open_in_memory().unwrap();
+        let (mut d1, d2) = seed_two_drills(&store);
+        // Simulate a drill that already had 2 successful reps before revealing solution.
+        let srs_up = compute_sm2(0, 1.0, 2.5, 0, true, 500, None);
+        d1 = store
+            .record_drill_attempt(d1.id, true, 500, "srs", None, Some(&srs_up))
+            .unwrap()
+            .unwrap();
+        let srs_up2 = compute_sm2(d1.reps, d1.interval_days, d1.ease_factor, d1.lapses, true, 500, None);
+        d1 = store
+            .record_drill_attempt(d1.id, true, 500, "srs", None, Some(&srs_up2))
+            .unwrap()
+            .unwrap();
+        assert_eq!(d1.reps, 2);
+
+        let mut st = DrillsViewState::new(&EngineSettings::default());
+        st.drills = vec![d1.clone(), d2];
+        st.sync_active_drill();
+        let audio = AudioPlayer::new(true);
+
+        st.reveal_solution(&store);
+        assert!(st.can_move_on_board(), "board must stay unlocked after Show Solution");
+        assert!(st.show_solution);
+        assert!(!st.drill_solved);
+        assert!(st.drill_attempt_recorded);
+
+        let after_reveal = store.get_drill(d1.id).unwrap().unwrap();
+        assert_eq!(after_reveal.reps, 0);
+        assert_eq!(after_reveal.lapses, 1);
+        assert!(after_reveal.ease_factor < d1.ease_factor);
+
+        // Playing the revealed move completes and schedules Auto-next without re-recording SRS.
+        let t0 = Instant::now();
+        let scheduled = st.submit_user_move(
+            &store,
+            &audio,
+            crate::ui::board::PendingMove {
+                from: Square::E2,
+                to: Square::E4,
+                promotion: None,
+            },
+            t0,
+        );
+        assert!(scheduled);
+        assert!(st.drill_solved);
+        assert!(!st.show_solution);
+
+        let after_play = store.get_drill(d1.id).unwrap().unwrap();
+        assert_eq!(after_play.reps, after_reveal.reps);
+        assert_eq!(after_play.lapses, after_reveal.lapses);
+        assert!((after_play.ease_factor - after_reveal.ease_factor).abs() < 1e-6);
+
+        // Auto-next advances to drill 2 and resets all reveal flags.
+        assert!(st.poll_auto_advance(t0 + Duration::from_millis(700)).is_none());
+        assert_eq!(st.srs_index, 1);
+        assert!(st.can_move_on_board());
+        assert!(!st.show_solution);
+        assert!(!st.drill_solved);
+        assert!(!st.drill_attempt_recorded);
+    }
+
+    #[test]
+    fn next_drill_after_show_solution_resets_reveal_state() {
+        let store = Store::open_in_memory().unwrap();
+        let (d1, d2) = seed_two_drills(&store);
+        let mut st = DrillsViewState::new(&EngineSettings::default());
+        st.drills = vec![d1, d2];
+        st.sync_active_drill();
+
+        st.reveal_solution(&store);
+        assert!(st.show_solution);
+        assert!(st.can_move_on_board());
+        assert!(st.advance_next_srs_drill());
+        assert_eq!(st.srs_index, 1);
+        assert!(!st.show_solution);
+        assert!(!st.drill_solved);
+        assert!(!st.drill_failed_once);
+        assert!(!st.drill_attempt_recorded);
+        assert!(st.can_move_on_board());
     }
 }

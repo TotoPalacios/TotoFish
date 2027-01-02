@@ -610,6 +610,7 @@ fn test_batch_upsert_and_incremental_store_helpers() {
     let known = store.list_known_external_ids("chesscom").unwrap();
     assert_eq!(known.len(), 50);
     assert!(known.contains("https://www.chess.com/game/live/1049"));
+    assert_eq!(store.count_games().unwrap(), 50);
 
     let latest_ms = store.latest_played_at_ms("chesscom").unwrap();
     assert!(latest_ms.is_some());
@@ -636,7 +637,7 @@ fn bench_chesscom_incremental_vs_force_sync() {
     let store = Store::open_in_memory().unwrap();
     let t0 = Instant::now();
     let (games, cold_timings) =
-        fetch_chesscom_games_incremental("palaci0s", 50, None, true).unwrap();
+        fetch_chesscom_games_incremental("palaci0s", Some(50), None, true).unwrap();
     let t_db0 = Instant::now();
     let (created, skipped, _) = store.upsert_games_batch(&games).unwrap();
     let db_ms = t_db0.elapsed().as_millis();
@@ -645,7 +646,7 @@ fn bench_chesscom_incremental_vs_force_sync() {
     let known = store.list_known_external_ids("chesscom").unwrap();
     let t1 = Instant::now();
     let (games2, inc_timings) =
-        fetch_chesscom_games_incremental("palaci0s", 50, Some(&known), false).unwrap();
+        fetch_chesscom_games_incremental("palaci0s", Some(50), Some(&known), false).unwrap();
     let (created2, skipped2, _) = store.upsert_games_batch(&games2).unwrap();
     let inc_total = t1.elapsed().as_millis();
 

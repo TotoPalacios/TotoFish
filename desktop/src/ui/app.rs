@@ -20,8 +20,8 @@ use crate::config::{AppPaths, EngineSettings, ReviewMode, STARTING_FEN};
 use crate::db::store::Store;
 use crate::engine::installer::{detect_and_verify_stockfish, install_stockfish};
 use crate::engine::uci::StockfishService;
-use crate::importers::chesscom::fetch_chesscom_games_incremental;
-use crate::importers::lichess::fetch_lichess_games_incremental;
+use crate::importers::chesscom::fetch_chesscom_games_stream;
+use crate::importers::lichess::fetch_lichess_games_stream;
 use crate::importers::pgn::parse_pgn_games;
 use crate::models::{
     BaseMove, BatchReviewStatus, DeepDiveSnapshot, EngineStatus, GameRecord, GameReview,
@@ -46,7 +46,7 @@ use crate::ui::review_panel::{
 };
 use crate::ui::theme::{
     apply_theme, display_text, install_fonts, palette, theme_transition_sample, Palette,
-    ThemeTransition, ThemeTransitionPhase, UiTheme, TEXT_MUTED, TEXT_PRIMARY,
+    ThemeTransition, ThemeTransitionPhase, UiTheme,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -197,6 +197,10 @@ enum AppEvent {
     InstallProgress(String),
     InstallFinished(Result<EngineStatus, String>),
     LlmTestFinished(Result<String, String>),
+    ImportProgress {
+        message: String,
+        from_header: bool,
+    },
     ImportFinished {
         imported: usize,
         skipped: usize,
@@ -285,6 +289,7 @@ pub struct TotoFishApp {
     ui_theme: UiTheme,
     theme_transition: Option<ThemeTransition>,
     syncing_now: bool,
+    sync_progress: Option<String>,
     sync_notice: Option<(Instant, bool, String)>,
 
     tx: Sender<AppEvent>,
@@ -366,7 +371,7 @@ impl TotoFishApp {
         let logo_hero_light = load_png_texture(&cc.egui_ctx, "totofish_hero_light", LOGO_HERO_LIGHT_PNG);
 
         let (tx, rx) = unbounded();
-        let games = store.list_games(None, None, 300).unwrap_or_default();
+        let games = store.list_games(None, None, 50_000).unwrap_or_default();
 
         let mut home_state = HomeViewState::default();
         home_state.refresh(&store);
@@ -396,6 +401,7 @@ impl TotoFishApp {
             ui_theme: persisted.ui_theme,
             theme_transition: None,
             syncing_now: false,
+            sync_progress: None,
             sync_notice: None,
             tx,
             rx,
@@ -490,7 +496,7 @@ impl TotoFishApp {
         } else {
             Some(self.search_query.trim())
         };
-        if let Ok(list) = self.store.list_games(src, q, 300) {
+        if let Ok(list) = self.store.list_games(src, q, 50_000) {
             self.games = list;
         }
     }
@@ -550,7 +556,7 @@ impl TotoFishApp {
         } else {
             Some(self.diagnostics_state.time_class_filter.as_str())
         };
-        let total = self.store.list_games(None, None, 10_000).map(|v| v.len()).unwrap_or(0);
+        let total = self.store.count_games().unwrap_or(0);
         let bundles = self
             .store
             .get_reviewed_games_and_moves(player, color, tc)
@@ -1227,6 +1233,15 @@ impl TotoFishApp {
                         }
                     }
                 }
+                AppEvent::ImportProgress {
+                    message,
+                    from_header,
+                } => {
+                    self.import_modal.progress = Some(message.clone());
+                    if from_header {
+                        self.sync_progress = Some(message);
+                    }
+                }
                 AppEvent::ImportFinished {
                     imported,
                     skipped,
@@ -1236,7 +1251,9 @@ impl TotoFishApp {
                     from_header,
                 } => {
                     self.import_modal.busy = false;
+                    self.import_modal.progress = None;
                     self.syncing_now = false;
+                    self.sync_progress = None;
                     if let Some(err) = error {
                         self.import_modal.error = Some(err.clone());
                         if from_header {
@@ -1752,8 +1769,16 @@ impl TotoFishApp {
                             self.start_force_sync_saved(ctx);
                         }
 
-                        // Subtle transient sync status note (auto-fades after 6s)
-                        if let Some((at, ok, ref msg)) = self.sync_notice {
+                        // Subtle transient sync progress / status note (status auto-fades after 6s)
+                        if self.syncing_now {
+                            if let Some(ref prog) = self.sync_progress {
+                                ui.label(
+                                    egui::RichText::new(prog)
+                                        .color(p.text_secondary)
+                                        .size(11.0),
+                                );
+                            }
+                        } else if let Some((at, ok, ref msg)) = self.sync_notice {
                             if at.elapsed() < Duration::from_secs(6) {
                                 ui.label(
                                     egui::RichText::new(msg)
@@ -1897,7 +1922,12 @@ impl TotoFishApp {
                 )
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("GAMES").color(p.text_muted).size(10.5).strong());
+                        ui.label(
+                            egui::RichText::new(format!("GAMES ({})", self.games.len()))
+                                .color(p.text_muted)
+                                .size(10.5)
+                                .strong(),
+                        );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.small_button("<").on_hover_text("Collapse sidebar").clicked() {
                                 self.sidebar_collapsed = true;
@@ -1932,66 +1962,77 @@ impl TotoFishApp {
 
                     let mut open_id: Option<i64> = None;
                     let mut delete_id: Option<i64> = None;
-                    egui::ScrollArea::vertical().id_salt("games_list").show(ui, |ui| {
-                        if self.games.is_empty() {
-                            ui.label(
-                                egui::RichText::new("No games yet. Click Import to sync or load a PGN.")
-                                    .color(p.text_muted)
-                                    .size(11.5),
-                            );
-                        }
-                        let selected_id = self.selected_game.as_ref().map(|g| g.id);
-                        for g in &self.games {
-                            let active = selected_id == Some(g.id);
-                            egui::Frame::new()
-                                .fill(if active {
-                                    p.bg_elevated
-                                } else {
-                                    egui::Color32::TRANSPARENT
-                                })
-                                .stroke(egui::Stroke::NONE)
-                                .corner_radius(egui::CornerRadius::same(8))
-                                .inner_margin(egui::Margin::symmetric(8, 6))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        let title = format!("{} vs {}", g.white_player, g.black_player);
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    egui::RichText::new(title)
-                                                        .color(TEXT_PRIMARY)
-                                                        .strong()
-                                                        .size(11.5),
-                                                )
-                                                .frame(false),
-                                            )
-                                            .clicked()
-                                        {
-                                            open_id = Some(g.id);
-                                        }
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                if ui.small_button("x").clicked() {
-                                                    delete_id = Some(g.id);
-                                                }
-                                            },
-                                        );
-                                    });
-                                    let acc_txt = match (g.white_accuracy, g.black_accuracy) {
-                                        (Some(w), Some(b)) => format!("W {:.0}% / B {:.0}%", w, b),
-                                        _ => "unreviewed".to_string(),
-                                    };
-                                    ui.label(
-                                        egui::RichText::new(format!("{}  |  {}  |  {}", g.result, g.source, acc_txt))
-                                            .monospace()
-                                            .color(TEXT_MUTED)
-                                            .size(10.5),
-                                    );
-                                });
-                            ui.add_space(4.0);
-                        }
-                    });
+                    let row_height = 50.0;
+                    egui::ScrollArea::vertical()
+                        .id_salt("games_list")
+                        .show_rows(ui, row_height, self.games.len(), |ui, row_range| {
+                            if self.games.is_empty() {
+                                ui.label(
+                                    egui::RichText::new("No games yet. Click Import to sync or load a PGN.")
+                                        .color(p.text_muted)
+                                        .size(11.5),
+                                );
+                                return;
+                            }
+                            let selected_id = self.selected_game.as_ref().map(|g| g.id);
+                            for g in &self.games[row_range] {
+                                let active = selected_id == Some(g.id);
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(ui.available_width(), row_height - 4.0),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| {
+                                        egui::Frame::new()
+                                            .fill(if active {
+                                                p.bg_elevated
+                                            } else {
+                                                egui::Color32::TRANSPARENT
+                                            })
+                                            .stroke(egui::Stroke::NONE)
+                                            .corner_radius(egui::CornerRadius::same(8))
+                                            .inner_margin(egui::Margin::symmetric(8, 5))
+                                            .show(ui, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    let title = format!("{} vs {}", g.white_player, g.black_player);
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                egui::RichText::new(title)
+                                                                    .color(p.text_primary)
+                                                                    .strong()
+                                                                    .size(11.5),
+                                                            )
+                                                            .truncate()
+                                                            .frame(false),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        open_id = Some(g.id);
+                                                    }
+                                                    ui.with_layout(
+                                                        egui::Layout::right_to_left(egui::Align::Center),
+                                                        |ui| {
+                                                            if ui.small_button("x").clicked() {
+                                                                delete_id = Some(g.id);
+                                                            }
+                                                        },
+                                                    );
+                                                });
+                                                let acc_txt = match (g.white_accuracy, g.black_accuracy) {
+                                                    (Some(w), Some(b)) => format!("W {:.0}% / B {:.0}%", w, b),
+                                                    _ => "unreviewed".to_string(),
+                                                };
+                                                ui.label(
+                                                    egui::RichText::new(format!("{}  |  {}  |  {}", g.result, g.source, acc_txt))
+                                                        .monospace()
+                                                        .color(p.text_muted)
+                                                        .size(10.5),
+                                                );
+                                            });
+                                    },
+                                );
+                                ui.add_space(4.0);
+                            }
+                        });
 
                     if let Some(id) = delete_id {
                         let _ = self.store.delete_game(id);
@@ -2316,51 +2357,95 @@ impl TotoFishApp {
         }
         self.syncing_now = true;
         self.sync_notice = None;
-        let limit = self.import_modal.limit.max(25);
+        self.sync_progress = Some("Starting sync...".to_string());
+        let limit = self.import_modal.limit.map(|n| n.max(25));
         let store = Arc::clone(&self.store);
         let tx = self.tx.clone();
         let ctx_c = ctx.clone();
         std::thread::spawn(move || {
             let started = Instant::now();
-            let mut total_imported = 0usize;
+            let total_imported = std::cell::Cell::new(0usize);
             let mut total_skipped = 0usize;
             let mut first_id = None;
             let mut last_err: Option<String> = None;
 
             if !cc_user.is_empty() {
                 let known = store.list_known_external_ids("chesscom").unwrap_or_default();
-                match fetch_chesscom_games_incremental(&cc_user, limit, Some(&known), true) {
-                    Ok((games, _timings)) => {
-                        let (imp, skip, first) = persist_imported(&store, games);
-                        total_imported += imp;
-                        total_skipped += skip + _timings.skipped_known;
+                let res = fetch_chesscom_games_stream(
+                    &cc_user,
+                    limit,
+                    Some(&known),
+                    true,
+                    |batch| {
+                        let (imp, skip, first) = persist_imported(&store, batch);
+                        total_imported.set(total_imported.get() + imp);
+                        total_skipped += skip;
                         if first_id.is_none() {
                             first_id = first;
                         }
-                    }
+                        Ok(())
+                    },
+                    |prog| {
+                        let msg = format!(
+                            "Chess.com {}/{} archives ({} new)",
+                            prog.archives_done,
+                            prog.archives_total,
+                            total_imported.get()
+                        );
+                        let _ = tx.send(AppEvent::ImportProgress {
+                            message: msg,
+                            from_header: true,
+                        });
+                        ctx_c.request_repaint();
+                    },
+                );
+                match res {
+                    Ok(timings) => total_skipped += timings.skipped_known,
                     Err(e) => last_err = Some(e.to_string()),
                 }
             }
             if !li_user.is_empty() {
                 let known = store.list_known_external_ids("lichess").unwrap_or_default();
-                match fetch_lichess_games_incremental(&li_user, limit, Some(&known), None, true) {
-                    Ok((games, _timings)) => {
-                        let (imp, skip, first) = persist_imported(&store, games);
-                        total_imported += imp;
-                        total_skipped += skip + _timings.skipped_known;
+                let res = fetch_lichess_games_stream(
+                    &li_user,
+                    limit,
+                    Some(&known),
+                    None,
+                    true,
+                    |batch| {
+                        let (imp, skip, first) = persist_imported(&store, batch);
+                        total_imported.set(total_imported.get() + imp);
+                        total_skipped += skip;
                         if first_id.is_none() {
                             first_id = first;
                         }
-                    }
+                        Ok(())
+                    },
+                    |prog| {
+                        let msg = format!(
+                            "Lichess {} fetched ({} new)",
+                            prog.fetched_games,
+                            total_imported.get()
+                        );
+                        let _ = tx.send(AppEvent::ImportProgress {
+                            message: msg,
+                            from_header: true,
+                        });
+                        ctx_c.request_repaint();
+                    },
+                );
+                match res {
+                    Ok(timings) => total_skipped += timings.skipped_known,
                     Err(e) => last_err = Some(e.to_string()),
                 }
             }
             let elapsed_ms = started.elapsed().as_millis() as u64;
+            let imported = total_imported.get();
             let _ = tx.send(AppEvent::ImportFinished {
-                imported: total_imported,
+                imported,
                 skipped: total_skipped,
                 first_game_id: first_id,
-                error: if total_imported == 0 { last_err } else { None },
+                error: if imported == 0 { last_err } else { None },
                 elapsed_ms,
                 from_header: true,
             });
@@ -2407,20 +2492,53 @@ impl TotoFishApp {
                 }
                 self.import_modal.busy = true;
                 self.syncing_now = true;
+                self.import_modal.progress = Some("Querying Chess.com archives...".to_string());
                 self.import_modal.error = None;
+                self.import_modal.status = None;
                 let store = Arc::clone(&self.store);
                 let tx = self.tx.clone();
                 let ctx_c = ctx.clone();
                 std::thread::spawn(move || {
                     let started = Instant::now();
                     let known = store.list_known_external_ids("chesscom").unwrap_or_default();
-                    match fetch_chesscom_games_incremental(&username, limit, Some(&known), force) {
-                        Ok((games, timings)) => {
-                            let (imp, skip, first) = persist_imported(&store, games);
+                    let total_imp = std::cell::Cell::new(0usize);
+                    let total_skip = std::cell::Cell::new(0usize);
+                    let mut first_id = None;
+                    let res = fetch_chesscom_games_stream(
+                        &username,
+                        limit,
+                        Some(&known),
+                        force,
+                        |batch| {
+                            let (imp, skip, first) = persist_imported(&store, batch);
+                            total_imp.set(total_imp.get() + imp);
+                            total_skip.set(total_skip.get() + skip);
+                            if first_id.is_none() {
+                                first_id = first;
+                            }
+                            Ok(())
+                        },
+                        |prog| {
+                            let msg = format!(
+                                "Archive {}/{} - {} imported, {} skipped",
+                                prog.archives_done,
+                                prog.archives_total,
+                                total_imp.get(),
+                                total_skip.get() + prog.skipped_known
+                            );
+                            let _ = tx.send(AppEvent::ImportProgress {
+                                message: msg,
+                                from_header: false,
+                            });
+                            ctx_c.request_repaint();
+                        },
+                    );
+                    match res {
+                        Ok(timings) => {
                             let _ = tx.send(AppEvent::ImportFinished {
-                                imported: imp,
-                                skipped: skip + timings.skipped_known,
-                                first_game_id: first,
+                                imported: total_imp.get(),
+                                skipped: total_skip.get() + timings.skipped_known,
+                                first_game_id: first_id,
                                 error: None,
                                 elapsed_ms: started.elapsed().as_millis() as u64,
                                 from_header: false,
@@ -2428,9 +2546,9 @@ impl TotoFishApp {
                         }
                         Err(e) => {
                             let _ = tx.send(AppEvent::ImportFinished {
-                                imported: 0,
-                                skipped: 0,
-                                first_game_id: None,
+                                imported: total_imp.get(),
+                                skipped: total_skip.get(),
+                                first_game_id: first_id,
                                 error: Some(e.to_string()),
                                 elapsed_ms: started.elapsed().as_millis() as u64,
                                 from_header: false,
@@ -2454,7 +2572,9 @@ impl TotoFishApp {
                 }
                 self.import_modal.busy = true;
                 self.syncing_now = true;
+                self.import_modal.progress = Some("Connecting to Lichess stream...".to_string());
                 self.import_modal.error = None;
+                self.import_modal.status = None;
                 let store = Arc::clone(&self.store);
                 let tx = self.tx.clone();
                 let ctx_c = ctx.clone();
@@ -2466,19 +2586,44 @@ impl TotoFishApp {
                     } else {
                         store.latest_played_at_ms("lichess").ok().flatten()
                     };
-                    match fetch_lichess_games_incremental(
+                    let total_imp = std::cell::Cell::new(0usize);
+                    let total_skip = std::cell::Cell::new(0usize);
+                    let mut first_id = None;
+                    let res = fetch_lichess_games_stream(
                         &username,
                         limit,
                         Some(&known),
                         since_ms,
                         force,
-                    ) {
-                        Ok((games, timings)) => {
-                            let (imp, skip, first) = persist_imported(&store, games);
+                        |batch| {
+                            let (imp, skip, first) = persist_imported(&store, batch);
+                            total_imp.set(total_imp.get() + imp);
+                            total_skip.set(total_skip.get() + skip);
+                            if first_id.is_none() {
+                                first_id = first;
+                            }
+                            Ok(())
+                        },
+                        |prog| {
+                            let msg = format!(
+                                "Streamed {} games - {} imported, {} skipped",
+                                prog.fetched_games,
+                                total_imp.get(),
+                                total_skip.get() + prog.skipped_known
+                            );
+                            let _ = tx.send(AppEvent::ImportProgress {
+                                message: msg,
+                                from_header: false,
+                            });
+                            ctx_c.request_repaint();
+                        },
+                    );
+                    match res {
+                        Ok(timings) => {
                             let _ = tx.send(AppEvent::ImportFinished {
-                                imported: imp,
-                                skipped: skip + timings.skipped_known,
-                                first_game_id: first,
+                                imported: total_imp.get(),
+                                skipped: total_skip.get() + timings.skipped_known,
+                                first_game_id: first_id,
                                 error: None,
                                 elapsed_ms: started.elapsed().as_millis() as u64,
                                 from_header: false,
@@ -2486,9 +2631,9 @@ impl TotoFishApp {
                         }
                         Err(e) => {
                             let _ = tx.send(AppEvent::ImportFinished {
-                                imported: 0,
-                                skipped: 0,
-                                first_game_id: None,
+                                imported: total_imp.get(),
+                                skipped: total_skip.get(),
+                                first_game_id: first_id,
                                 error: Some(e.to_string()),
                                 elapsed_ms: started.elapsed().as_millis() as u64,
                                 from_header: false,

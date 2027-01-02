@@ -484,6 +484,12 @@ impl Store {
         Ok((imported, skipped, first_id))
     }
 
+    pub fn count_games(&self) -> Result<usize> {
+        let conn = self.lock();
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM games", [], |r| r.get(0))?;
+        Ok(n.max(0) as usize)
+    }
+
     pub fn list_games(&self, source: Option<&str>, search: Option<&str>, limit: usize) -> Result<Vec<GameRecord>> {
         let conn = self.lock();
         let mut clauses: Vec<String> = Vec::new();

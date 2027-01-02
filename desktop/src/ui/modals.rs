@@ -20,10 +20,11 @@ pub struct ImportModalState {
     pub tab: ImportTab,
     pub chesscom_user: String,
     pub lichess_user: String,
-    pub limit: usize,
+    pub limit: Option<usize>,
     pub pgn_text: String,
     pub fen_text: String,
     pub busy: bool,
+    pub progress: Option<String>,
     pub status: Option<String>,
     pub error: Option<String>,
 }
@@ -39,26 +40,43 @@ impl ImportModalState {
                 settings.default_chesscom_user.clone()
             },
             lichess_user: settings.default_lichess_user.clone(),
-            limit: 15,
+            limit: Some(15),
             pgn_text: String::new(),
             fen_text: String::new(),
             busy: false,
+            progress: None,
             status: None,
             error: None,
         }
     }
 }
 
+fn limit_label(limit: Option<usize>) -> String {
+    match limit {
+        Some(n) => format!("{} games", n),
+        None => "All games".to_string(),
+    }
+}
+
+const IMPORT_LIMIT_OPTIONS: [Option<usize>; 6] = [
+    Some(10),
+    Some(15),
+    Some(30),
+    Some(50),
+    Some(100),
+    None,
+];
+
 pub enum ImportAction {
     None,
     SyncChessCom {
         username: String,
-        limit: usize,
+        limit: Option<usize>,
         force: bool,
     },
     SyncLichess {
         username: String,
-        limit: usize,
+        limit: Option<usize>,
         force: bool,
     },
     ImportPgn { pgn_text: String },
@@ -106,12 +124,12 @@ pub fn render_import_modal(ctx: &Context, st: &mut ImportModalState) -> ImportAc
                     );
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        ui.label("Recent games to sync:");
+                        ui.label("Games to sync:");
                         egui::ComboBox::from_id_salt("cc_limit")
-                            .selected_text(format!("{} games", st.limit))
+                            .selected_text(limit_label(st.limit))
                             .show_ui(ui, |ui| {
-                                for n in [10usize, 15, 30, 50] {
-                                    ui.selectable_value(&mut st.limit, n, format!("{} games", n));
+                                for opt in IMPORT_LIMIT_OPTIONS {
+                                    ui.selectable_value(&mut st.limit, opt, limit_label(opt));
                                 }
                             });
                     });
@@ -130,12 +148,12 @@ pub fn render_import_modal(ctx: &Context, st: &mut ImportModalState) -> ImportAc
                     );
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        ui.label("Recent games to sync:");
+                        ui.label("Games to sync:");
                         egui::ComboBox::from_id_salt("li_limit")
-                            .selected_text(format!("{} games", st.limit))
+                            .selected_text(limit_label(st.limit))
                             .show_ui(ui, |ui| {
-                                for n in [10usize, 15, 30, 50] {
-                                    ui.selectable_value(&mut st.limit, n, format!("{} games", n));
+                                for opt in IMPORT_LIMIT_OPTIONS {
+                                    ui.selectable_value(&mut st.limit, opt, limit_label(opt));
                                 }
                             });
                     });
@@ -192,6 +210,14 @@ pub fn render_import_modal(ctx: &Context, st: &mut ImportModalState) -> ImportAc
                 }
             }
 
+            if st.busy {
+                if let Some(ref prog) = st.progress {
+                    ui.add_space(6.0);
+                    subtle_card_frame().show(ui, |ui| {
+                        ui.label(RichText::new(prog).color(TEXT_SECONDARY).size(11.5));
+                    });
+                }
+            }
             if let Some(ref err) = st.error {
                 ui.add_space(6.0);
                 subtle_card_frame().show(ui, |ui| {
