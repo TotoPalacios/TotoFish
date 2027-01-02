@@ -31,8 +31,7 @@ use crate::ui::explorer_panel::{ExplorerAction, ExplorerWidgetState};
 use crate::ui::pieces::PieceTextures;
 use crate::ui::theme::{
     badge_chip, display_text, palette, primary_button, section_kicker, studio_card_elevated,
-    subtle_card_frame, ACCENT_RED, BG_ELEVATED, BG_SURFACE, BORDER_SUBTLE, GREEN, INFO_BLUE,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    studio_underline_tabs,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1003,7 +1002,11 @@ fn favorite_star_button(
                 pts.push(outer[i]);
                 pts.push(inner[i]);
             }
-            let stroke_col = if resp.hovered() { gold } else { TEXT_MUTED };
+            let stroke_col = if resp.hovered() {
+                gold
+            } else {
+                palette(ui.ctx()).text_muted
+            };
             painter.add(egui::Shape::closed_line(pts, Stroke::new(1.3, stroke_col)));
         }
 
@@ -1061,47 +1064,24 @@ pub fn render_repertoire_view(
                     (RepMode::Library, format!("Openings ({})", catalog.len())),
                     (RepMode::Build, "Builder & Gaps".to_string()),
                 ];
-                for (tab_mode, label) in tabs {
-                    let active = st.mode == tab_mode;
-                    let resp = ui.add(
-                        egui::Button::new(
-                            RichText::new(label)
-                                .color(if active { p.text_primary } else { p.text_muted })
-                                .size(12.5)
-                                .strong(),
-                        )
-                        .frame(false),
-                    );
-                    if resp.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    if active {
-                        let r = resp.rect;
-                        ui.painter().line_segment(
-                            [
-                                egui::pos2(r.left(), r.bottom() + 4.0),
-                                egui::pos2(r.right(), r.bottom() + 4.0),
-                            ],
-                            Stroke::new(2.0, p.text_primary),
-                        );
-                    }
-                    if resp.clicked() {
-                        match tab_mode {
-                            RepMode::Learn => {
-                                st.stop_lib_autoplay();
-                                st.mode = RepMode::Learn;
-                                if st.courses.is_empty() {
-                                    st.reload_courses(store);
-                                }
-                                if st.learn_opp_reply_at.is_some() {
-                                    ctx.request_repaint_after(Duration::from_millis(60));
-                                }
+                if let Some(tab_mode) =
+                    studio_underline_tabs(ui, "rep_toolbar_tabs", &tabs, st.mode, p)
+                {
+                    match tab_mode {
+                        RepMode::Learn => {
+                            st.stop_lib_autoplay();
+                            st.mode = RepMode::Learn;
+                            if st.courses.is_empty() {
+                                st.reload_courses(store);
                             }
-                            RepMode::Library => st.mode = RepMode::Library,
-                            RepMode::Build => {
-                                st.stop_lib_autoplay();
-                                st.mode = RepMode::Build;
+                            if st.learn_opp_reply_at.is_some() {
+                                ctx.request_repaint_after(Duration::from_millis(60));
                             }
+                        }
+                        RepMode::Library => st.mode = RepMode::Library,
+                        RepMode::Build => {
+                            st.stop_lib_autoplay();
+                            st.mode = RepMode::Build;
                         }
                     }
                 }
@@ -1190,7 +1170,7 @@ pub fn render_repertoire_view(
 
             if st.mode == RepMode::Build && st.show_new {
                 ui.add_space(6.0);
-                subtle_card_frame().show(ui, |ui| {
+                studio_card_elevated(p).show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.add(
                             egui::TextEdit::singleline(&mut st.new_name)
@@ -1220,7 +1200,7 @@ pub fn render_repertoire_view(
                                 STARTING_FEN.to_string()
                             } else {
                                 match parse_fen(st.new_root_fen.trim()) {
-                                    Ok(p) => pos_to_fen(&p),
+                                    Ok(pos) => pos_to_fen(&pos),
                                     Err(_) => {
                                         st.banner = Some((false, "Invalid start FEN.".to_string()));
                                         return;
@@ -1253,7 +1233,7 @@ pub fn render_repertoire_view(
             if st.mode == RepMode::Build && st.show_import {
                 if let Some(rep) = st.active_rep.clone() {
                     ui.add_space(6.0);
-                    subtle_card_frame().show(ui, |ui| {
+                    studio_card_elevated(p).show(ui, |ui| {
                         ui.label(
                             RichText::new("Paste PGN with variations or load a .pgn file:")
                                 .size(11.5),
@@ -1437,10 +1417,10 @@ pub fn render_repertoire_view(
         )
         .show(ui, |ui| {
             if let Some((ok, ref msg)) = st.banner {
-                subtle_card_frame().show(ui, |ui| {
+                studio_card_elevated(p).show(ui, |ui| {
                     ui.label(
                         RichText::new(msg)
-                            .color(if ok { GREEN } else { ACCENT_RED })
+                            .color(if ok { p.green } else { p.accent })
                             .size(11.5),
                     );
                 });
@@ -1879,7 +1859,7 @@ pub fn render_repertoire_view(
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new("OPENING LIBRARY")
-                                .color(TEXT_MUTED)
+                                .color(p.text_muted)
                                 .size(10.5)
                                 .strong(),
                         );
@@ -1891,7 +1871,7 @@ pub fn render_repertoire_view(
                                     catalog.len()
                                 ))
                                 .monospace()
-                                .color(TEXT_SECONDARY)
+                                .color(p.text_secondary)
                                 .size(11.0),
                             );
                         });
@@ -2000,7 +1980,7 @@ pub fn render_repertoire_view(
                     });
 
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Family:").color(TEXT_SECONDARY).size(11.5));
+                        ui.label(RichText::new("Family:").color(p.text_secondary).size(11.5));
                         let fam_lbl = if st.lib_family.is_empty() {
                             "All families".to_string()
                         } else {
@@ -2037,18 +2017,18 @@ pub fn render_repertoire_view(
                         if let Some(entry) = catalog.get(sel_idx) {
                             let is_fav = st.is_favorite(&entry.pgn);
                             ui.add_space(6.0);
-                            subtle_card_frame().show(ui, |ui| {
+                            studio_card_elevated(p).show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(
                                         RichText::new(&entry.eco)
                                             .monospace()
-                                            .color(INFO_BLUE)
+                                            .color(p.info_blue)
                                             .strong(),
                                     );
                                     ui.label(
                                         RichText::new(&entry.name)
-                                            .color(TEXT_PRIMARY)
+                                            .color(p.text_primary)
                                             .strong()
                                             .size(12.5),
                                     );
@@ -2065,7 +2045,7 @@ pub fn render_repertoire_view(
                                                 .color(if is_fav {
                                                     egui::Color32::from_rgb(0xF5, 0xB8, 0x2E)
                                                 } else {
-                                                    TEXT_MUTED
+                                                    p.text_muted
                                                 })
                                                 .size(10.5),
                                             )
@@ -2079,11 +2059,11 @@ pub fn render_repertoire_view(
                                 ui.label(
                                     RichText::new(&entry.pgn)
                                         .monospace()
-                                        .color(TEXT_SECONDARY)
+                                        .color(p.text_secondary)
                                         .size(11.0),
                                 );
                                 ui.horizontal(|ui| {
-                                    ui.label(RichText::new("Side:").color(TEXT_MUTED).size(11.0));
+                                    ui.label(RichText::new("Side:").color(p.text_muted).size(11.0));
                                     ui.selectable_value(
                                         &mut st.lib_import_color,
                                         Color::White,
@@ -2231,7 +2211,7 @@ pub fn render_repertoire_view(
                             }
                         }
                         LibrarySection::Popular => {
-                            rows.push(LibRow::Header("MOST POPULAR", pop_indices.len(), INFO_BLUE));
+                            rows.push(LibRow::Header("MOST POPULAR", pop_indices.len(), p.info_blue));
                             if pop_indices.is_empty() {
                                 rows.push(LibRow::EmptyHint(
                                     "No popular openings match the current filter.",
@@ -2251,7 +2231,7 @@ pub fn render_repertoire_view(
                             } else {
                                 rows.extend(fav_indices.iter().copied().map(LibRow::Entry));
                             }
-                            rows.push(LibRow::Header("MOST POPULAR", pop_indices.len(), INFO_BLUE));
+                            rows.push(LibRow::Header("MOST POPULAR", pop_indices.len(), p.info_blue));
                             if pop_indices.is_empty() {
                                 rows.push(LibRow::EmptyHint(
                                     "No popular openings match current filter.",
@@ -2262,7 +2242,7 @@ pub fn render_repertoire_view(
                             rows.push(LibRow::Header(
                                 "ALL OPENINGS (A00-E99)",
                                 all_indices.len(),
-                                TEXT_MUTED,
+                                p.text_muted,
                             ));
                             if all_indices.is_empty() {
                                 rows.push(LibRow::EmptyHint(
@@ -2282,7 +2262,7 @@ pub fn render_repertoire_view(
                                 match rows[row_i] {
                                     LibRow::Header(title, count, accent) => {
                                         egui::Frame::new()
-                                            .fill(BG_SURFACE)
+                                            .fill(p.bg_surface)
                                             .inner_margin(egui::Margin::symmetric(6, 4))
                                             .show(ui, |ui| {
                                                 ui.set_min_width(ui.available_width());
@@ -2301,7 +2281,7 @@ pub fn render_repertoire_view(
                                                             ui.label(
                                                                 RichText::new(count.to_string())
                                                                     .monospace()
-                                                                    .color(TEXT_MUTED)
+                                                                    .color(p.text_muted)
                                                                     .size(10.0),
                                                             );
                                                         },
@@ -2314,7 +2294,7 @@ pub fn render_repertoire_view(
                                             ui.add_space(8.0);
                                             ui.label(
                                                 RichText::new(text)
-                                                    .color(TEXT_MUTED)
+                                                    .color(p.text_muted)
                                                     .size(11.0),
                                             );
                                         });
@@ -2324,17 +2304,14 @@ pub fn render_repertoire_view(
                                         let is_fav = st.is_favorite(&entry.pgn);
                                         let selected = st.lib_selected_idx == Some(cat_idx);
                                         let bg = if selected {
-                                            BG_ELEVATED
+                                            p.bg_nested
                                         } else {
                                             egui::Color32::TRANSPARENT
                                         };
                                         ui.push_id(("lib_entry_row", row_i, cat_idx), |ui| {
                                             egui::Frame::new()
                                                 .fill(bg)
-                                                .stroke(Stroke::new(
-                                                    if selected { 1.0 } else { 0.0 },
-                                                    if selected { ACCENT_RED } else { BORDER_SUBTLE },
-                                                ))
+                                                .stroke(Stroke::NONE)
                                                 .corner_radius(CornerRadius::same(4))
                                                 .inner_margin(egui::Margin::symmetric(6, 2))
                                                 .show(ui, |ui| {
@@ -2372,7 +2349,7 @@ pub fn render_repertoire_view(
                                                                                 &entry.eco,
                                                                             )
                                                                             .monospace()
-                                                                            .color(INFO_BLUE)
+                                                                            .color(p.info_blue)
                                                                             .size(11.0),
                                                                         )
                                                                         .selectable(false),
@@ -2394,7 +2371,11 @@ pub fn render_repertoire_view(
                                                                                         &entry.name,
                                                                                     )
                                                                                     .color(
-                                                                                        TEXT_PRIMARY,
+                                                                                        if selected {
+                                                                                            p.accent
+                                                                                        } else {
+                                                                                            p.text_primary
+                                                                                        },
                                                                                     )
                                                                                     .size(11.5),
                                                                                 )
@@ -2418,7 +2399,7 @@ pub fn render_repertoire_view(
                                                                                     )
                                                                                     .monospace()
                                                                                     .color(
-                                                                                        TEXT_MUTED,
+                                                                                        p.text_muted,
                                                                                     )
                                                                                     .size(10.5),
                                                                                 )
@@ -2511,27 +2492,51 @@ pub fn render_repertoire_view(
                                 let bar_w = ui.available_width().max(80.0);
                                 let (bar_r, _) = ui.allocate_exact_size(egui::vec2(bar_w, 7.0), egui::Sense::hover());
                                 let bp = ui.painter_at(bar_r);
-                                bp.rect_filled(bar_r, CornerRadius::same(4), p.bg_surface);
-                                if total_user > 0 {
-                                    let m_w = bar_r.width() * (mastered as f32 / total_user as f32);
-                                    let l_w = bar_r.width() * (learning as f32 / total_user as f32);
-                                    if m_w > 0.5 {
-                                        bp.rect_filled(
-                                            egui::Rect::from_min_size(bar_r.min, egui::vec2(m_w, bar_r.height())),
-                                            CornerRadius::same(4),
-                                            p.green,
-                                        );
-                                    }
-                                    if l_w > 0.5 {
-                                        bp.rect_filled(
-                                            egui::Rect::from_min_size(
-                                                egui::pos2(bar_r.left() + m_w, bar_r.top()),
-                                                egui::vec2(l_w, bar_r.height()),
-                                            ),
-                                            CornerRadius::same(4),
-                                            p.info_blue,
-                                        );
-                                    }
+                                bp.rect_filled(bar_r, CornerRadius::same(4), p.track);
+                                let m_target = if total_user > 0 {
+                                    (mastered as f32 / total_user as f32).clamp(0.0, 1.0)
+                                } else {
+                                    0.0
+                                };
+                                let l_target = if total_user > 0 {
+                                    (learning as f32 / total_user as f32).clamp(0.0, 1.0)
+                                } else {
+                                    0.0
+                                };
+                                let m_frac = ui
+                                    .ctx()
+                                    .animate_value_with_time(
+                                        egui::Id::unique(("rep_mastery_m", st.selected_id)),
+                                        m_target,
+                                        0.24,
+                                    )
+                                    .clamp(0.0, 1.0);
+                                let l_frac = ui
+                                    .ctx()
+                                    .animate_value_with_time(
+                                        egui::Id::unique(("rep_mastery_l", st.selected_id)),
+                                        l_target,
+                                        0.24,
+                                    )
+                                    .clamp(0.0, (1.0 - m_frac).max(0.0));
+                                let m_w = bar_r.width() * m_frac;
+                                let l_w = bar_r.width() * l_frac;
+                                if m_w > 0.5 {
+                                    bp.rect_filled(
+                                        egui::Rect::from_min_size(bar_r.min, egui::vec2(m_w, bar_r.height())),
+                                        CornerRadius::same(4),
+                                        p.green,
+                                    );
+                                }
+                                if l_w > 0.5 {
+                                    bp.rect_filled(
+                                        egui::Rect::from_min_size(
+                                            egui::pos2(bar_r.left() + m_w, bar_r.top()),
+                                            egui::vec2(l_w, bar_r.height()),
+                                        ),
+                                        CornerRadius::same(4),
+                                        p.info_blue,
+                                    );
                                 }
                                 ui.add_space(6.0);
                                 ui.horizontal_wrapped(|ui| {

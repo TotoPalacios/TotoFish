@@ -5,7 +5,9 @@ use egui::{Context, RichText, Window};
 use crate::chess_util::{parse_fen, pos_to_fen};
 use crate::config::{BoardTheme, EngineSettings, ReviewMode};
 use crate::models::EngineStatus;
-use crate::ui::theme::{primary_button, subtle_card_frame, ACCENT_RED, GREEN, TEXT_MUTED, TEXT_SECONDARY};
+use crate::ui::theme::{
+    modal_open_alpha, palette, primary_button, studio_card_elevated, studio_underline_tabs,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImportTab {
@@ -86,32 +88,44 @@ pub enum ImportAction {
 
 pub fn render_import_modal(ctx: &Context, st: &mut ImportModalState) -> ImportAction {
     let mut action = ImportAction::None;
+    let alpha_t = modal_open_alpha(ctx, "import_modal", st.open);
     let mut open = st.open;
     if !open {
         return action;
     }
+    let p = palette(ctx);
+    let a_u8 = (alpha_t * 255.0).round().clamp(0.0, 255.0) as u8;
+    let win_fill = egui::Color32::from_rgba_unmultiplied(
+        p.bg_surface.r(),
+        p.bg_surface.g(),
+        p.bg_surface.b(),
+        a_u8,
+    );
+    let frame = egui::Frame::window(&ctx.global_style())
+        .fill(win_fill)
+        .stroke(egui::Stroke::new(1.0, p.hairline))
+        .corner_radius(egui::CornerRadius::same(12));
 
     Window::new("Import or Open Position")
         .open(&mut open)
         .collapsible(false)
         .resizable(true)
+        .frame(frame)
         .default_width(480.0)
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, (1.0 - alpha_t) * 8.0))
         .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                for (tab, label) in [
-                    (ImportTab::ChessCom, "Chess.com"),
-                    (ImportTab::Lichess, "Lichess"),
-                    (ImportTab::Pgn, "PGN"),
-                    (ImportTab::Fen, "FEN"),
-                ] {
-                    if ui.selectable_label(st.tab == tab, label).clicked() {
-                        st.tab = tab;
-                        st.error = None;
-                        st.status = None;
-                    }
-                }
-            });
+            let tabs = [
+                (ImportTab::ChessCom, "Chess.com".to_string()),
+                (ImportTab::Lichess, "Lichess".to_string()),
+                (ImportTab::Pgn, "PGN".to_string()),
+                (ImportTab::Fen, "FEN".to_string()),
+            ];
+            if let Some(next_tab) = studio_underline_tabs(ui, "import_modal_tabs", &tabs, st.tab, p) {
+                st.tab = next_tab;
+                st.error = None;
+                st.status = None;
+            }
+            ui.add_space(4.0);
             ui.separator();
 
             match st.tab {
@@ -135,7 +149,7 @@ pub fn render_import_modal(ctx: &Context, st: &mut ImportModalState) -> ImportAc
                     });
                     ui.label(
                         RichText::new("Pulls standard chess games with clocks via Chess.com PubAPI.")
-                            .color(TEXT_MUTED)
+                            .color(p.text_muted)
                             .size(11.5),
                     );
                 }
@@ -159,7 +173,7 @@ pub fn render_import_modal(ctx: &Context, st: &mut ImportModalState) -> ImportAc
                     });
                     ui.label(
                         RichText::new("Pulls standard games with clocks and opening tags from Lichess.")
-                            .color(TEXT_MUTED)
+                            .color(p.text_muted)
                             .size(11.5),
                     );
                 }
@@ -204,7 +218,7 @@ pub fn render_import_modal(ctx: &Context, st: &mut ImportModalState) -> ImportAc
                     );
                     ui.label(
                         RichText::new("Jump directly into MultiPV Deep Dive or play it out against Stockfish.")
-                            .color(TEXT_MUTED)
+                            .color(p.text_muted)
                             .size(11.5),
                     );
                 }
@@ -213,21 +227,21 @@ pub fn render_import_modal(ctx: &Context, st: &mut ImportModalState) -> ImportAc
             if st.busy {
                 if let Some(ref prog) = st.progress {
                     ui.add_space(6.0);
-                    subtle_card_frame().show(ui, |ui| {
-                        ui.label(RichText::new(prog).color(TEXT_SECONDARY).size(11.5));
+                    studio_card_elevated(p).show(ui, |ui| {
+                        ui.label(RichText::new(prog).color(p.text_secondary).size(11.5));
                     });
                 }
             }
             if let Some(ref err) = st.error {
                 ui.add_space(6.0);
-                subtle_card_frame().show(ui, |ui| {
-                    ui.label(RichText::new(err).color(ACCENT_RED).size(11.5));
+                studio_card_elevated(p).show(ui, |ui| {
+                    ui.label(RichText::new(err).color(p.accent).size(11.5));
                 });
             }
             if let Some(ref msg) = st.status {
                 ui.add_space(6.0);
-                subtle_card_frame().show(ui, |ui| {
-                    ui.label(RichText::new(msg).color(GREEN).size(11.5));
+                studio_card_elevated(p).show(ui, |ui| {
+                    ui.label(RichText::new(msg).color(p.green).size(11.5));
                 });
             }
 
@@ -415,40 +429,53 @@ pub fn render_settings_modal(
     data_dir: &PathBuf,
 ) -> SettingsAction {
     let mut action = SettingsAction::None;
+    let alpha_t = modal_open_alpha(ctx, "settings_modal", st.open);
     let mut open = st.open;
     if !open {
         return action;
     }
+    let p = palette(ctx);
+    let a_u8 = (alpha_t * 255.0).round().clamp(0.0, 255.0) as u8;
+    let win_fill = egui::Color32::from_rgba_unmultiplied(
+        p.bg_surface.r(),
+        p.bg_surface.g(),
+        p.bg_surface.b(),
+        a_u8,
+    );
+    let frame = egui::Frame::window(&ctx.global_style())
+        .fill(win_fill)
+        .stroke(egui::Stroke::new(1.0, p.hairline))
+        .corner_radius(egui::CornerRadius::same(12));
 
     Window::new("Engine & App Settings")
         .open(&mut open)
         .collapsible(false)
         .resizable(true)
+        .frame(frame)
         .default_width(540.0)
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, (1.0 - alpha_t) * 8.0))
         .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                for (tab, label) in [
-                    (SettingsTab::Stockfish, "Stockfish"),
-                    (SettingsTab::Llm, "Coach LLM"),
-                    (SettingsTab::Sparring, "Sparring"),
-                ] {
-                    if ui.selectable_label(st.tab == tab, label).clicked() {
-                        st.tab = tab;
-                        st.status = None;
-                        st.error = None;
-                    }
-                }
-            });
+            let tabs = [
+                (SettingsTab::Stockfish, "Stockfish".to_string()),
+                (SettingsTab::Llm, "Coach LLM".to_string()),
+                (SettingsTab::Sparring, "Sparring".to_string()),
+            ];
+            if let Some(next_tab) = studio_underline_tabs(ui, "settings_modal_tabs", &tabs, st.tab, p)
+            {
+                st.tab = next_tab;
+                st.status = None;
+                st.error = None;
+            }
+            ui.add_space(4.0);
             ui.separator();
 
             egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
                 match st.tab {
                     SettingsTab::Stockfish => {
-                        subtle_card_frame().show(ui, |ui| {
+                        studio_card_elevated(p).show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 if engine_status.available {
-                                    ui.label(RichText::new("READY").color(GREEN).strong().size(11.0));
+                                    ui.label(RichText::new("READY").color(p.green).strong().size(11.0));
                                     ui.label(
                                         engine_status
                                             .name
@@ -456,7 +483,7 @@ pub fn render_settings_modal(
                                             .unwrap_or("Stockfish"),
                                     );
                                 } else {
-                                    ui.label(RichText::new("MISSING").color(ACCENT_RED).strong().size(11.0));
+                                    ui.label(RichText::new("MISSING").color(p.accent).strong().size(11.0));
                                     ui.label("Stockfish not detected");
                                 }
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -473,11 +500,11 @@ pub fn render_settings_modal(
                                     }
                                 });
                             });
-                            if let Some(ref p) = engine_status.path {
-                                ui.label(RichText::new(p).monospace().color(TEXT_MUTED).size(10.5));
+                            if let Some(ref ep) = engine_status.path {
+                                ui.label(RichText::new(ep).monospace().color(p.text_muted).size(10.5));
                             }
                             if st.installing && !st.install_progress.is_empty() {
-                                ui.label(RichText::new(&st.install_progress).color(TEXT_SECONDARY).size(11.0));
+                                ui.label(RichText::new(&st.install_progress).color(p.text_secondary).size(11.0));
                             }
                         });
 
@@ -575,14 +602,14 @@ pub fn render_settings_modal(
                         ui.label(
                             RichText::new(format!("Local data directory: {}", data_dir.display()))
                                 .monospace()
-                                .color(TEXT_MUTED)
+                                .color(p.text_muted)
                                 .size(10.5),
                         );
                     }
                     SettingsTab::Llm => {
                         ui.label(
                             RichText::new("Optional off-by-default narrator layered over verified Stockfish PVs.")
-                                .color(TEXT_SECONDARY)
+                                .color(p.text_secondary)
                                 .size(11.5),
                         );
                         ui.checkbox(&mut st.draft.llm_enabled, "Enable Coach LLM");
@@ -628,7 +655,7 @@ pub fn render_settings_modal(
                     SettingsTab::Sparring => {
                         ui.label(
                             RichText::new("Conversion sparring runs on an isolated UCI process so reviews and Deep Dive stay unaffected.")
-                                .color(TEXT_SECONDARY)
+                                .color(p.text_secondary)
                                 .size(11.5),
                         );
                         ui.add_space(6.0);
@@ -655,14 +682,14 @@ pub fn render_settings_modal(
 
             if let Some(ref err) = st.error {
                 ui.add_space(6.0);
-                subtle_card_frame().show(ui, |ui| {
-                    ui.label(RichText::new(err).color(ACCENT_RED).size(11.5));
+                studio_card_elevated(p).show(ui, |ui| {
+                    ui.label(RichText::new(err).color(p.accent).size(11.5));
                 });
             }
             if let Some(ref msg) = st.status {
                 ui.add_space(6.0);
-                subtle_card_frame().show(ui, |ui| {
-                    ui.label(RichText::new(msg).color(GREEN).size(11.5));
+                studio_card_elevated(p).show(ui, |ui| {
+                    ui.label(RichText::new(msg).color(p.green).size(11.5));
                 });
             }
 

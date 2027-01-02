@@ -16,8 +16,7 @@ use crate::ui::charts::{render_eval_chart, render_eval_timeline};
 use crate::ui::explorer_panel::{ExplorerAction, ExplorerWidgetState};
 use crate::ui::theme::{
     badge_chip, display_text, grade_meta, palette, primary_button, section_kicker,
-    studio_card_elevated, subtle_card_frame, ACCENT_RED, GREEN, INFO_BLUE, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY,
+    studio_card_elevated, studio_empty_state, studio_underline_tabs,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,43 +120,15 @@ pub fn render_review_panel(
         }
     }
 
-    // Sleek editorial underline tabs matching the Game Review mockup
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 18.0;
-        for (tab, label) in [
-            (AnalysisTab::Summary, "Review Summary"),
-            (AnalysisTab::Review, "Move-by-Move"),
-            (AnalysisTab::Deep, "Analysis Board"),
-            (AnalysisTab::Explorer, "Explorer"),
-        ] {
-            let active = st.active_tab == tab;
-            let resp = ui.add(
-                egui::Button::new(
-                    RichText::new(label)
-                        .color(if active { p.text_primary } else { p.text_muted })
-                        .size(12.2)
-                        .strong(),
-                )
-                .frame(false),
-            );
-            if resp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            if active {
-                let r = resp.rect;
-                ui.painter().line_segment(
-                    [
-                        egui::pos2(r.left(), r.bottom() + 4.0),
-                        egui::pos2(r.right(), r.bottom() + 4.0),
-                    ],
-                    egui::Stroke::new(2.0, p.text_primary),
-                );
-            }
-            if resp.clicked() {
-                st.active_tab = tab;
-            }
-        }
-    });
+    let tabs = [
+        (AnalysisTab::Summary, "Summary".to_string()),
+        (AnalysisTab::Review, "Moves".to_string()),
+        (AnalysisTab::Deep, "Deep Dive".to_string()),
+        (AnalysisTab::Explorer, "Explorer".to_string()),
+    ];
+    if let Some(next_tab) = studio_underline_tabs(ui, "review_panel_tabs", &tabs, st.active_tab, p) {
+        st.active_tab = next_tab;
+    }
     ui.add_space(4.0);
     ui.separator();
     ui.add_space(6.0);
@@ -277,8 +248,9 @@ fn render_review_tab(
             );
         }
         if let Some(err) = props.review_error {
-            subtle_card_frame().show(ui, |ui| {
-                ui.label(RichText::new(err).color(ACCENT_RED).size(11.5));
+            let p = palette(ui.ctx());
+            studio_card_elevated(p).show(ui, |ui| {
+                ui.label(RichText::new(err).color(p.accent).size(11.5));
             });
         }
     }
@@ -502,6 +474,7 @@ fn render_move_table_reviewed(
     actions: &mut ReviewPanelActions,
 ) {
     let should_scroll = *last_scrolled_ply != current_ply;
+    let p = palette(ui.ctx());
     egui::ScrollArea::vertical()
         .id_salt("reviewed_moves_scroll")
         .auto_shrink([false, false])
@@ -516,7 +489,7 @@ fn render_move_table_reviewed(
                         egui::Label::new(
                             RichText::new(format!("{}.", w.move_number))
                                 .monospace()
-                                .color(TEXT_MUTED)
+                                .color(p.text_muted)
                                 .size(11.0),
                         ),
                     );
@@ -540,6 +513,7 @@ fn render_move_cell(
     should_scroll: bool,
     actions: &mut ReviewPanelActions,
 ) {
+    let p = palette(ui.ctx());
     let meta = grade_meta(&mv.classification);
     let clk = format_clock(mv.clock_seconds);
     let label = if clk.is_empty() {
@@ -551,19 +525,19 @@ fn render_move_cell(
         .monospace()
         .size(11.5)
         .color(if active {
-            TEXT_PRIMARY
+            p.text_primary
         } else if matches!(
             mv.classification.as_str(),
             "blunder" | "missed_win" | "mistake" | "brilliant" | "great"
         ) {
             meta.color
         } else {
-            TEXT_PRIMARY
+            p.text_primary
         });
     let btn = egui::Button::new(text)
         .min_size(egui::vec2(126.0, 22.0))
         .fill(if active {
-            egui::Color32::from_rgba_unmultiplied(0xE2, 0x21, 0x1C, 70)
+            p.accent_soft
         } else {
             egui::Color32::TRANSPARENT
         });
@@ -584,6 +558,7 @@ fn render_move_table_base(
     actions: &mut ReviewPanelActions,
 ) {
     let should_scroll = *last_scrolled_ply != current_ply;
+    let p = palette(ui.ctx());
     egui::ScrollArea::vertical()
         .id_salt("base_moves_scroll")
         .auto_shrink([false, false])
@@ -598,7 +573,7 @@ fn render_move_table_base(
                         egui::Label::new(
                             RichText::new(format!("{}.", w.move_number))
                                 .monospace()
-                                .color(TEXT_MUTED)
+                                .color(p.text_muted)
                                 .size(11.0),
                         ),
                     );
@@ -655,7 +630,7 @@ fn render_summary_tab(
     // Review controls strip (always reachable right from Summary)
     ui.horizontal(|ui| {
         ui.label(
-            display_text(format!("GAME SUMMARY  -  Match #{}", game.id), 12.5)
+            display_text(format!("SUMMARY  #{}", game.id), 12.5)
                 .color(p.text_primary)
                 .strong(),
         );
@@ -1257,9 +1232,10 @@ fn render_deep_tab(
         }
     });
 
+    let p = palette(ctx);
     if let Some(err) = props.deep_error {
-        subtle_card_frame().show(ui, |ui| {
-            ui.label(RichText::new(err).color(ACCENT_RED).size(11.5));
+        studio_card_elevated(p).show(ui, |ui| {
+            ui.label(RichText::new(err).color(p.accent).size(11.5));
         });
     }
 
@@ -1275,27 +1251,27 @@ fn render_deep_tab(
                     snap.time_ms as f64 / 1000.0
                 ))
                 .monospace()
-                .color(TEXT_SECONDARY)
+                .color(p.text_secondary)
                 .size(11.0),
             );
             if snap.cached {
                 badge_chip(
                     ui,
                     "CACHED",
-                    GREEN,
+                    p.green,
                     egui::Color32::from_rgba_unmultiplied(0x4A, 0xDE, 0x80, 32),
                 );
             }
         });
         ui.add_space(4.0);
         for line in &snap.lines {
-            subtle_card_frame().show(ui, |ui| {
+            studio_card_elevated(p).show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
                         RichText::new(format!("#{} {}", line.multipv, format_eval(line.cp, line.mate)))
                             .monospace()
                             .strong()
-                            .color(if line.multipv == 1 { GREEN } else { TEXT_PRIMARY }),
+                            .color(if line.multipv == 1 { p.green } else { p.text_primary }),
                     );
                     let san_list = if line.san_pv.is_empty() {
                         pv_to_san(&snap.fen, &line.pv, 8)
@@ -1320,10 +1296,13 @@ fn render_deep_tab(
             });
         }
     } else if !props.deep_running {
-        ui.label(
-            RichText::new("Press Start (or enable Auto-follow) to stream native MultiPV evaluations.")
-                .color(TEXT_MUTED)
-                .size(11.5),
+        let _ = studio_empty_state(
+            ui,
+            "deep_dive_idle",
+            "Analysis Board idle",
+            "Press Start (or enable Auto-follow) to stream native MultiPV evaluations.",
+            None,
+            p,
         );
     }
 
@@ -1342,10 +1321,10 @@ fn render_deep_tab(
             });
         }
         ui.add_space(10.0);
-        ui.label(RichText::new("7-PIECE TABLEBASE").color(TEXT_MUTED).size(10.5).strong());
+        ui.label(RichText::new("7-PIECE TABLEBASE").color(p.text_muted).size(10.5).strong());
         if let Some(ref tb) = st.tb_data {
             if tb.available {
-                subtle_card_frame().show(ui, |ui| {
+                studio_card_elevated(p).show(ui, |ui| {
                     let cat = tb.category.as_deref().unwrap_or("unknown");
                     let mut meta = format!("Verdict: {}", cat);
                     if let Some(dtm) = tb.dtm {
@@ -1354,7 +1333,7 @@ fn render_deep_tab(
                     if let Some(dtz) = tb.dtz {
                         meta.push_str(&format!("  |  DTZ {}", dtz));
                     }
-                    ui.label(RichText::new(meta).monospace().strong().color(INFO_BLUE));
+                    ui.label(RichText::new(meta).monospace().strong().color(p.info_blue));
                     ui.horizontal_wrapped(|ui| {
                         for m in tb.moves.iter().take(6) {
                             let label = format!(
@@ -1369,10 +1348,10 @@ fn render_deep_tab(
                     });
                 });
             } else if let Some(ref err) = tb.error {
-                ui.label(RichText::new(format!("Tablebase unavailable: {}", err)).color(TEXT_MUTED).size(11.0));
+                ui.label(RichText::new(format!("Tablebase unavailable: {}", err)).color(p.text_muted).size(11.0));
             }
         } else {
-            ui.label(RichText::new("Querying tablebase...").color(TEXT_MUTED).size(11.0));
+            ui.label(RichText::new("Querying tablebase...").color(p.text_muted).size(11.0));
         }
     }
 }

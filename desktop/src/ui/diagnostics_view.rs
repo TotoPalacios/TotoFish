@@ -10,7 +10,9 @@ use crate::chess_util::parse_fen;
 use crate::config::{BoardTheme, ReviewMode};
 use crate::models::{ActivityDay, BatchReviewStatus, ClockBucketRow, DiagnosticsData, OpeningBleedRow};
 use crate::ui::pieces::PieceTextures;
-use crate::ui::theme::{board_colors, display_text, palette, primary_button, Palette};
+use crate::ui::theme::{
+    board_colors, display_text, palette, studio_action_button, studio_empty_state, Palette,
+};
 
 const COLLAPSED_OPENINGS_LIMIT: usize = 5;
 const STACK_BREAKPOINT_W: f32 = 860.0;
@@ -53,9 +55,10 @@ pub struct DiagnosticsActions {
     pub spar_blown_win: Option<(String, String, shakmaty::Color)>,
     pub go_drills: bool,
     pub go_repertoire: bool,
+    pub open_import: bool,
 }
 
-// monochrome + restrained red tokens scoped strictly to insights
+// monochrome + restrained red tokens derived directly from Palette
 #[derive(Clone, Copy)]
 struct DiagColors {
     is_light: bool,
@@ -77,42 +80,30 @@ struct DiagColors {
 
 impl DiagColors {
     fn from_palette(p: Palette) -> Self {
-        if p.is_light {
-            Self {
-                is_light: true,
-                surface: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-                nested: Color32::from_rgb(0xF2, 0xEF, 0xE9),
-                nested_hover: Color32::from_rgb(0xE8, 0xE4, 0xDC),
-                track: Color32::from_rgb(0xE6, 0xE1, 0xD8),
-                hairline: Color32::from_rgba_unmultiplied(0x14, 0x17, 0x1F, 18),
-                text_primary: p.text_primary,
-                text_secondary: p.text_secondary,
-                text_muted: p.text_muted,
-                white_bar: Color32::from_rgb(0x14, 0x17, 0x1F),
-                black_bar: Color32::from_rgb(0x8A, 0x91, 0x9E),
-                accent: p.accent,
-                accent_soft: p.accent_soft,
-                spark_up: Color32::from_rgb(0x16, 0xA3, 0x4A),
-                spark_down: p.accent,
-            }
-        } else {
-            Self {
-                is_light: false,
-                surface: Color32::from_rgb(0x14, 0x14, 0x14),
-                nested: Color32::from_rgb(0x1C, 0x1C, 0x1C),
-                nested_hover: Color32::from_rgb(0x24, 0x24, 0x24),
-                track: Color32::from_rgb(0x24, 0x24, 0x24),
-                hairline: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 15),
-                text_primary: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-                text_secondary: Color32::from_rgb(0xA1, 0xA1, 0xAA),
-                text_muted: Color32::from_rgb(0x71, 0x71, 0x7A),
-                white_bar: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-                black_bar: Color32::from_rgb(0x71, 0x71, 0x7A),
-                accent: p.accent,
-                accent_soft: Color32::from_rgba_unmultiplied(0xE2, 0x21, 0x1C, 41),
-                spark_up: Color32::from_rgb(0x34, 0xA8, 0x74),
-                spark_down: Color32::from_rgb(0xE2, 0x21, 0x1C),
-            }
+        Self {
+            is_light: p.is_light,
+            surface: p.bg_surface,
+            nested: p.bg_nested,
+            nested_hover: p.bg_hover,
+            track: p.track,
+            hairline: p.hairline,
+            text_primary: p.text_primary,
+            text_secondary: p.text_secondary,
+            text_muted: p.text_muted,
+            white_bar: p.text_primary,
+            black_bar: if p.is_light {
+                Color32::from_rgb(0x8A, 0x91, 0x9E)
+            } else {
+                p.text_muted
+            },
+            accent: p.accent,
+            accent_soft: p.accent_soft,
+            spark_up: if p.is_light {
+                p.green
+            } else {
+                Color32::from_rgb(0x34, 0xA8, 0x74)
+            },
+            spark_down: p.accent,
         }
     }
 }
@@ -310,12 +301,16 @@ fn paint_editorial_ring(
     painter.circle_stroke(center, radius, Stroke::new(stroke_w, c.track));
 
     let clamped = fraction.clamp(0.0, 1.0);
-    if clamped > 0.005 {
-        let segs = ((clamped * 72.0).ceil() as usize).max(8);
+    let anim_frac = ui
+        .ctx()
+        .animate_value_with_time(Id::unique("diag_rev_ring"), clamped, 0.28)
+        .clamp(0.0, 1.0);
+    if anim_frac > 0.005 {
+        let segs = ((anim_frac * 72.0).ceil() as usize).max(8);
         let mut pts = Vec::with_capacity(segs + 1);
         for i in 0..=segs {
             let t = i as f32 / segs as f32;
-            let angle = -FRAC_PI_2 + t * clamped * TAU;
+            let angle = -FRAC_PI_2 + t * anim_frac * TAU;
             pts.push(pos2(
                 center.x + radius * angle.cos(),
                 center.y + radius * angle.sin(),
@@ -481,7 +476,7 @@ fn paint_phase_radar(
     }
 }
 
-fn paint_bar_row(ui: &mut Ui, bucket: &ClockBucketRow, max_pct: f64, c: DiagColors) {
+fn paint_bar_row(ui: &mut Ui, salt: &str, bucket: &ClockBucketRow, max_pct: f64, c: DiagColors) {
     let w = ui.available_width().max(140.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
     let painter = ui.painter_at(rect);
@@ -508,6 +503,10 @@ fn paint_bar_row(ui: &mut Ui, bucket: &ClockBucketRow, max_pct: f64, c: DiagColo
     } else {
         0.0
     };
+    let anim_frac = ui
+        .ctx()
+        .animate_value_with_time(Id::unique(("diag_bar", salt, &bucket.label)), frac, 0.24)
+        .clamp(0.0, 1.0);
     let is_critical = bucket.blunder_rate_pct >= 18.0;
     let bar_color = if is_critical {
         c.accent
@@ -516,8 +515,8 @@ fn paint_bar_row(ui: &mut Ui, bucket: &ClockBucketRow, max_pct: f64, c: DiagColo
     } else {
         Color32::from_rgb(0xD4, 0xD4, 0xD8)
     };
-    if frac > 0.0 {
-        let fill_w = (bar_rect.width() * frac).max(5.0);
+    if anim_frac > 0.004 {
+        let fill_w = (bar_rect.width() * anim_frac).max(5.0);
         painter.rect_filled(
             Rect::from_min_size(bar_rect.min, vec2(fill_w, bar_rect.height())),
             CornerRadius::same(3),
@@ -835,8 +834,12 @@ fn paint_side_accuracy_tile(
     );
     painter.rect_filled(bar_rect, CornerRadius::same(3), c.track);
     let f = (acc as f32 / 100.0).clamp(0.0, 1.0);
-    if f > 0.0 {
-        let fill_w = (bar_rect.width() * f).max(4.0);
+    let anim_f = ui
+        .ctx()
+        .animate_value_with_time(Id::unique(("diag_side_bar", label)), f, 0.24)
+        .clamp(0.0, 1.0);
+    if anim_f > 0.004 {
+        let fill_w = (bar_rect.width() * anim_f).max(4.0);
         painter.rect_filled(
             Rect::from_min_size(bar_rect.min, vec2(fill_w, bar_rect.height())),
             CornerRadius::same(3),
@@ -860,7 +863,7 @@ fn render_bucket_column(ui: &mut Ui, subtitle: &str, buckets: &[ClockBucketRow],
             .map(|b| b.blunder_rate_pct)
             .fold(10.0_f64, f64::max);
         for b in buckets {
-            paint_bar_row(ui, b, max_rate, c);
+            paint_bar_row(ui, subtitle, b, max_rate, c);
         }
     });
 }
@@ -1248,18 +1251,26 @@ fn render_phase_accuracy_card(
                             RichText::new(name).color(c.text_secondary).size(12.0),
                         );
                         ui.add_space(2.0);
-                        for (val_opt, col) in [(wv, c.white_bar), (bv, c.black_bar)] {
+                        for (bar_i, (val_opt, col)) in [(wv, c.white_bar), (bv, c.black_bar)].into_iter().enumerate() {
                             let (br, _) =
                                 ui.allocate_exact_size(vec2(bars_w, 5.0), Sense::hover());
                             let bp = ui.painter_at(br);
                             bp.rect_filled(br, CornerRadius::same(3), c.track);
                             if let Some(v) = val_opt {
                                 let f = (v as f32 / 100.0).clamp(0.0, 1.0);
-                                if f > 0.0 {
+                                let anim_f = ui
+                                    .ctx()
+                                    .animate_value_with_time(
+                                        Id::unique(("diag_phase_bar", name, bar_i)),
+                                        f,
+                                        0.24,
+                                    )
+                                    .clamp(0.0, 1.0);
+                                if anim_f > 0.004 {
                                     bp.rect_filled(
                                         Rect::from_min_size(
                                             br.min,
-                                            vec2((br.width() * f).max(4.0), br.height()),
+                                            vec2((br.width() * anim_f).max(4.0), br.height()),
                                         ),
                                         CornerRadius::same(3),
                                         col,
@@ -1866,12 +1877,13 @@ pub fn render_diagnostics_view(
                         actions.stop_batch = true;
                     }
                 } else {
-                    if ui
-                        .add_enabled(engine_available, primary_button("Batch Review"))
-                        .clicked()
-                    {
-                        actions.start_batch = Some((st.batch_mode, st.batch_limit));
-                    }
+                    ui.add_enabled_ui(engine_available, |ui| {
+                        if studio_action_button(ui, "diag_batch_review", "Batch Review", true, p)
+                            .clicked()
+                        {
+                            actions.start_batch = Some((st.batch_mode, st.batch_limit));
+                        }
+                    });
                     egui::ComboBox::from_id_salt("diag_batch_lim")
                         .width(62.0)
                         .selected_text(if st.batch_limit >= 500 {
@@ -1930,6 +1942,8 @@ pub fn render_diagnostics_view(
 
     ui.add_space(14.0);
 
+    let batch_mode = st.batch_mode;
+    let batch_limit = st.batch_limit;
     let DiagnosticsViewState {
         data,
         openings_expanded,
@@ -1940,6 +1954,39 @@ pub fn render_diagnostics_view(
         ui.label(RichText::new("Loading insights...").color(c.text_muted));
         return actions;
     };
+
+    if data.overview.total_games == 0 {
+        if studio_empty_state(
+            ui,
+            "diag_no_games",
+            "No games imported yet",
+            "Sync your account or import a PGN file to populate performance analytics and opening insights.",
+            Some("Import Games"),
+            p,
+        ) {
+            actions.open_import = true;
+        }
+        return actions;
+    }
+
+    if data.overview.reviewed_games == 0 && !batch.running {
+        let cta = if engine_available {
+            Some("Run Batch Review")
+        } else {
+            None
+        };
+        if studio_empty_state(
+            ui,
+            "diag_no_reviews",
+            "Ready to analyze your games",
+            "You have imported games waiting for engine review. Run Batch Review to unlock accuracy, opening bleed, and blunder patterns.",
+            cta,
+            p,
+        ) {
+            actions.start_batch = Some((batch_mode, batch_limit));
+        }
+        ui.add_space(12.0);
+    }
 
     let gutter = 14.0_f32;
     egui::ScrollArea::vertical()

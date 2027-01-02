@@ -8,18 +8,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::BoardTheme;
 
-// Editorial Crimson Studio (River Plate dark obsidian) default palette constants
-pub const BG_BASE: Color32 = Color32::from_rgb(0x09, 0x09, 0x0A);
-pub const BG_SURFACE: Color32 = Color32::from_rgb(0x11, 0x11, 0x11);
-pub const BG_ELEVATED: Color32 = Color32::from_rgb(0x18, 0x18, 0x1B);
-pub const BG_CHART: Color32 = Color32::from_rgb(0x0D, 0x0D, 0x0F);
-pub const BORDER: Color32 = Color32::from_rgb(0x23, 0x25, 0x2B);
-pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(0x1A, 0x1B, 0x20);
+// option a obsidian studio palette constants (private so views go through palette(ctx))
+const BG_BASE: Color32 = Color32::BLACK;
+const BG_SURFACE: Color32 = Color32::from_rgb(0x14, 0x14, 0x14);
+const BG_ELEVATED: Color32 = Color32::from_rgb(0x1C, 0x1C, 0x1C);
+const BG_CHART: Color32 = Color32::from_rgb(0x14, 0x14, 0x14);
+const BORDER: Color32 = Color32::from_rgb(0x24, 0x24, 0x24);
+const BORDER_SUBTLE: Color32 = Color32::from_rgb(0x1E, 0x1E, 0x1E);
 pub const ACCENT_RED: Color32 = Color32::from_rgb(0xE2, 0x21, 0x1C);
 pub const ACCENT_RED_HOVER: Color32 = Color32::from_rgb(0xC9, 0x1B, 0x16);
-pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
-pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(0xA1, 0xA8, 0xB6);
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x6E, 0x75, 0x84);
+const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+const TEXT_SECONDARY: Color32 = Color32::from_rgb(0xA1, 0xA1, 0xAA);
+const TEXT_MUTED: Color32 = Color32::from_rgb(0x71, 0x71, 0x7A);
 pub const GREEN: Color32 = Color32::from_rgb(0x4A, 0xDE, 0x80);
 pub const AMBER: Color32 = Color32::from_rgb(0xD2, 0x99, 0x22);
 pub const INFO_BLUE: Color32 = Color32::from_rgb(0x58, 0xA6, 0xFF);
@@ -43,7 +43,11 @@ pub struct Palette {
     pub bg_base: Color32,
     pub bg_surface: Color32,
     pub bg_elevated: Color32,
+    pub bg_nested: Color32,
+    pub bg_hover: Color32,
     pub bg_chart: Color32,
+    pub track: Color32,
+    pub hairline: Color32,
     pub border: Color32,
     pub border_subtle: Color32,
     pub accent: Color32,
@@ -64,12 +68,16 @@ impl Palette {
             bg_base: BG_BASE,
             bg_surface: BG_SURFACE,
             bg_elevated: BG_ELEVATED,
+            bg_nested: BG_ELEVATED,
+            bg_hover: Color32::from_rgb(0x24, 0x24, 0x24),
             bg_chart: BG_CHART,
+            track: Color32::from_rgb(0x24, 0x24, 0x24),
+            hairline: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 15),
             border: BORDER,
             border_subtle: BORDER_SUBTLE,
             accent: ACCENT_RED,
             accent_hover: ACCENT_RED_HOVER,
-            accent_soft: Color32::from_rgba_unmultiplied(0xE2, 0x21, 0x1C, 36),
+            accent_soft: Color32::from_rgba_unmultiplied(0xE2, 0x21, 0x1C, 38),
             text_primary: TEXT_PRIMARY,
             text_secondary: TEXT_SECONDARY,
             text_muted: TEXT_MUTED,
@@ -84,8 +92,12 @@ impl Palette {
             is_light: true,
             bg_base: Color32::from_rgb(0xF7, 0xF5, 0xF0),
             bg_surface: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-            bg_elevated: Color32::from_rgb(0xEF, 0xEC, 0xE4),
+            bg_elevated: Color32::from_rgb(0xF2, 0xEF, 0xE9),
+            bg_nested: Color32::from_rgb(0xF2, 0xEF, 0xE9),
+            bg_hover: Color32::from_rgb(0xE8, 0xE4, 0xDC),
             bg_chart: Color32::from_rgb(0xF2, 0xEF, 0xE9),
+            track: Color32::from_rgb(0xE6, 0xE1, 0xD8),
+            hairline: Color32::from_rgba_unmultiplied(0x14, 0x17, 0x1F, 18),
             border: Color32::from_rgb(0xD6, 0xD1, 0xC7),
             border_subtle: Color32::from_rgb(0xE6, 0xE1, 0xD8),
             accent: Color32::from_rgb(0xD4, 0x1E, 0x19),
@@ -331,7 +343,7 @@ pub fn apply_theme(ctx: &egui::Context, theme: UiTheme) {
         Color32::from_rgba_unmultiplied(0xE2, 0x21, 0x1C, 68)
     };
     visuals.selection.stroke = Stroke::new(1.0, p.accent);
-    visuals.window_stroke = Stroke::new(1.0, p.border);
+    visuals.window_stroke = Stroke::new(1.0, p.hairline);
     visuals.window_corner_radius = CornerRadius::same(12);
     visuals.menu_corner_radius = CornerRadius::same(10);
 
@@ -340,26 +352,18 @@ pub fn apply_theme(ctx: &egui::Context, theme: UiTheme) {
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.text_secondary);
     visuals.widgets.noninteractive.corner_radius = CornerRadius::same(8);
 
-    visuals.widgets.inactive.bg_fill = p.bg_elevated;
+    visuals.widgets.inactive.bg_fill = p.bg_nested;
     visuals.widgets.inactive.bg_stroke = Stroke::NONE;
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, p.text_primary);
     visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
 
-    visuals.widgets.hovered.bg_fill = if p.is_light {
-        Color32::from_rgb(0xE7, 0xE2, 0xD8)
-    } else {
-        Color32::from_rgb(0x1B, 0x1F, 0x28)
-    };
+    visuals.widgets.hovered.bg_fill = p.bg_hover;
     visuals.widgets.hovered.bg_stroke = Stroke::NONE;
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, p.text_primary);
     visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
 
-    visuals.widgets.active.bg_fill = if p.is_light {
-        Color32::from_rgb(0xDF, 0xDA, 0xCE)
-    } else {
-        Color32::from_rgb(0x23, 0x28, 0x34)
-    };
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0, p.accent);
+    visuals.widgets.active.bg_fill = p.bg_hover;
+    visuals.widgets.active.bg_stroke = Stroke::NONE;
     visuals.widgets.active.fg_stroke = Stroke::new(1.0, p.text_primary);
     visuals.widgets.active.corner_radius = CornerRadius::same(8);
 
@@ -372,22 +376,6 @@ pub fn apply_theme(ctx: &egui::Context, theme: UiTheme) {
     });
 }
 
-pub fn card_frame() -> egui::Frame {
-    egui::Frame::new()
-        .fill(BG_SURFACE)
-        .stroke(Stroke::NONE)
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(egui::Margin::same(14))
-}
-
-pub fn subtle_card_frame() -> egui::Frame {
-    egui::Frame::new()
-        .fill(BG_ELEVATED)
-        .stroke(Stroke::NONE)
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(egui::Margin::same(11))
-}
-
 pub fn studio_card(p: Palette) -> egui::Frame {
     egui::Frame::new()
         .fill(p.bg_surface)
@@ -398,7 +386,7 @@ pub fn studio_card(p: Palette) -> egui::Frame {
 
 pub fn studio_card_elevated(p: Palette) -> egui::Frame {
     egui::Frame::new()
-        .fill(p.bg_elevated)
+        .fill(p.bg_nested)
         .stroke(Stroke::NONE)
         .corner_radius(CornerRadius::same(10))
         .inner_margin(egui::Margin::same(12))
@@ -407,8 +395,151 @@ pub fn studio_card_elevated(p: Palette) -> egui::Frame {
 pub fn primary_button(text: &str) -> egui::Button<'_> {
     egui::Button::new(RichText::new(text).color(Color32::WHITE).strong())
         .fill(ACCENT_RED)
-        .stroke(Stroke::new(1.0, ACCENT_RED_HOVER))
+        .stroke(Stroke::NONE)
         .corner_radius(CornerRadius::same(8))
+}
+
+pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let mix = |x: u8, y: u8| -> u8 {
+        (x as f32 + (y as f32 - x as f32) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    Color32::from_rgba_unmultiplied(
+        mix(a.r(), b.r()),
+        mix(a.g(), b.g()),
+        mix(a.b(), b.b()),
+        mix(a.a(), b.a()),
+    )
+}
+
+pub fn studio_underline_tabs<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    items: &[(T, String)],
+    active: T,
+    p: Palette,
+) -> Option<T> {
+    let mut clicked = None;
+    let mut target_rect: Option<egui::Rect> = None;
+
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 16.0;
+        for (val, label) in items {
+            let is_active = *val == active;
+            let resp = ui.add(
+                egui::Button::new(
+                    RichText::new(label)
+                        .color(if is_active {
+                            p.text_primary
+                        } else {
+                            p.text_muted
+                        })
+                        .size(12.2)
+                        .strong(),
+                )
+                .frame(false),
+            );
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if is_active {
+                target_rect = Some(resp.rect);
+            }
+            if resp.clicked() {
+                clicked = Some(*val);
+            }
+        }
+    });
+
+    if let Some(tr) = target_rect {
+        let x = ui
+            .ctx()
+            .animate_value_with_time(egui::Id::unique((id_salt, "ul_x")), tr.left(), 0.14);
+        let w = ui
+            .ctx()
+            .animate_value_with_time(egui::Id::unique((id_salt, "ul_w")), tr.width(), 0.14);
+        let y = tr.bottom() + 3.0;
+        ui.painter().line_segment(
+            [egui::pos2(x, y), egui::pos2(x + w, y)],
+            Stroke::new(2.0, p.text_primary),
+        );
+    }
+
+    clicked
+}
+
+pub fn studio_action_button(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    label: &str,
+    primary: bool,
+    p: Palette,
+) -> egui::Response {
+    let font = FontId::proportional(12.2);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font.clone(), Color32::WHITE);
+    let pad = egui::vec2(13.0, 6.5);
+    let size = egui::vec2((galley.size().x + pad.x * 2.0).max(54.0), galley.size().y + pad.y * 2.0);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let hover_t = ui
+        .ctx()
+        .animate_bool_with_time(egui::Id::unique(("studio_btn_hv", id_salt)), resp.hovered(), 0.12);
+    let press_y = if resp.is_pointer_button_down_on() {
+        1.0
+    } else {
+        0.0
+    };
+    let draw_rect = rect.translate(egui::vec2(0.0, press_y));
+    let (base_bg, hover_bg, fg) = if primary {
+        (p.accent, p.accent_hover, Color32::WHITE)
+    } else {
+        (p.bg_nested, p.bg_hover, p.text_primary)
+    };
+    let bg = lerp_color(base_bg, hover_bg, hover_t);
+    ui.painter()
+        .rect_filled(draw_rect, CornerRadius::same(8), bg);
+    ui.painter().text(
+        draw_rect.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        font,
+        fg,
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+pub fn studio_empty_state(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    title: &str,
+    body: &str,
+    cta_label: Option<&str>,
+    p: Palette,
+) -> bool {
+    let mut clicked = false;
+    studio_card(p).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(display_text(title, 15.5).color(p.text_primary).strong());
+        ui.add_space(4.0);
+        ui.label(RichText::new(body).color(p.text_muted).size(12.0));
+        if let Some(cta) = cta_label {
+            ui.add_space(10.0);
+            if studio_action_button(ui, (id_salt, "empty_cta"), cta, true, p).clicked() {
+                clicked = true;
+            }
+        }
+    });
+    clicked
+}
+
+pub fn modal_open_alpha(ctx: &egui::Context, id_salt: &str, open: bool) -> f32 {
+    ctx.animate_bool_with_time(egui::Id::unique((id_salt, "modal_open")), open, 0.15)
 }
 
 pub fn badge_chip(ui: &mut egui::Ui, label: &str, fg: Color32, bg: Color32) {
@@ -564,5 +695,103 @@ mod tests {
         assert_eq!(prog_done, 1.0);
         assert_eq!(r_done, max_r);
         assert_eq!(a_done, 0);
+    }
+
+    #[test]
+    fn lerp_color_interpolates_bounds_and_midpoint() {
+        let a = Color32::from_rgb(0, 100, 200);
+        let b = Color32::from_rgb(100, 200, 0);
+        assert_eq!(lerp_color(a, b, -1.0), a);
+        assert_eq!(lerp_color(a, b, 0.0), a);
+        assert_eq!(lerp_color(a, b, 1.0), b);
+        assert_eq!(lerp_color(a, b, 2.0), b);
+        assert_eq!(lerp_color(a, b, 0.5), Color32::from_rgb(50, 150, 100));
+    }
+
+    fn collect_rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                collect_rs_files(&path, out);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    fn contains_ident(line: &str, ident: &str) -> bool {
+        let mut search_from = 0;
+        while let Some(pos) = line[search_from..].find(ident) {
+            let abs = search_from + pos;
+            let before = line[..abs].chars().next_back();
+            let after = line[abs + ident.len()..].chars().next();
+            let is_ident_char = |c: char| c.is_ascii_alphanumeric() || c == '_';
+            if !before.is_some_and(is_ident_char) && !after.is_some_and(is_ident_char) {
+                return true;
+            }
+            search_from = abs + ident.len();
+        }
+        false
+    }
+
+    #[test]
+    fn token_contract_blocks_hardcoded_dark_constants_and_card_strokes() {
+        let ui_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui");
+        let mut files = Vec::new();
+        collect_rs_files(&ui_root, &mut files);
+        files.sort();
+        assert!(!files.is_empty());
+
+        let banned_idents = [
+            "BG_BASE",
+            "BG_SURFACE",
+            "BG_ELEVATED",
+            "BG_CHART",
+            "BORDER",
+            "BORDER_SUBTLE",
+            "TEXT_PRIMARY",
+            "TEXT_SECONDARY",
+            "TEXT_MUTED",
+            "card_frame",
+            "subtle_card_frame",
+        ];
+        // explicit allowlist for intentional board/window/home hairline frames
+        let stroke_allowlist = ["home_view.rs", "board.rs", "modals.rs", "app.rs"];
+
+        let mut violations = Vec::new();
+        for path in files {
+            let fname = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_string();
+            if fname == "theme.rs" || fname == "pieces.rs" {
+                continue;
+            }
+            let src = std::fs::read_to_string(&path).unwrap();
+            let prod_src = src.split("#[cfg(test)]").next().unwrap_or(&src);
+            for (idx, raw_line) in prod_src.lines().enumerate() {
+                let line = raw_line.split("//").next().unwrap_or("");
+                for ident in banned_idents {
+                    if contains_ident(line, ident) {
+                        violations.push(format!("{}:{} uses banned token `{}`", fname, idx + 1, ident));
+                    }
+                }
+                if !stroke_allowlist.contains(&fname.as_str())
+                    && (line.contains(".stroke(egui::Stroke::new(")
+                        || line.contains(".stroke(Stroke::new("))
+                {
+                    violations.push(format!("{}:{} adds a container stroke", fname, idx + 1));
+                }
+            }
+        }
+        assert!(
+            violations.is_empty(),
+            "design-token contract violations:\n{}",
+            violations.join("\n")
+        );
     }
 }

@@ -18,10 +18,7 @@ use crate::ui::board::{
     render_board_stage, BoardArrow, BoardInteraction, BoardProps, PlayerStrip,
 };
 use crate::ui::pieces::PieceTextures;
-use crate::ui::theme::{
-    ACCENT_RED, BG_BASE, BG_ELEVATED, BG_SURFACE, GREEN, INFO_BLUE, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY,
-};
+use crate::ui::theme::palette;
 
 pub struct EndgameTabState {
     pub progress: HashMap<String, EndgameProgress>,
@@ -206,6 +203,7 @@ pub fn render_endgame_tab(
     let mut actions = AcademyUiActions::default();
     let drills = endgame_drills();
 
+    let p = palette(ui.ctx());
     egui::Panel::left("academy_endgame_sidebar")
         .resizable(true)
         .default_size(275.0)
@@ -213,14 +211,14 @@ pub fn render_endgame_tab(
         .max_size(360.0)
         .frame(
             egui::Frame::new()
-                .fill(BG_SURFACE)
+                .fill(p.bg_surface)
                 .stroke(Stroke::NONE)
                 .inner_margin(egui::Margin::same(10)),
         )
         .show(ui, |ui| {
             ui.label(
                 egui::RichText::new("ENDGAME LAB")
-                    .color(TEXT_MUTED)
+                    .color(p.text_muted)
                     .size(10.5)
                     .strong(),
             );
@@ -252,7 +250,7 @@ pub fn render_endgame_tab(
                         }
                         let active = st.selected_drill_idx == idx;
                         let prog = st.progress.get(&d.id);
-                        let solved = prog.map(|p| p.solved).unwrap_or(0);
+                        let solved = prog.map(|pr| pr.solved).unwrap_or(0);
                         let goal_lbl = match d.goal {
                             EndgameGoal::Win => "Win".to_string(),
                             EndgameGoal::HoldDraw { target_plies } => {
@@ -261,15 +259,11 @@ pub fn render_endgame_tab(
                         };
                         egui::Frame::new()
                             .fill(if active {
-                                BG_ELEVATED
+                                p.bg_nested
                             } else {
                                 egui::Color32::TRANSPARENT
                             })
-                            .stroke(if active {
-                                Stroke::new(1.0, ACCENT_RED)
-                            } else {
-                                Stroke::NONE
-                            })
+                            .stroke(Stroke::NONE)
                             .corner_radius(CornerRadius::same(6))
                             .inner_margin(egui::Margin::symmetric(8, 6))
                             .show(ui, |ui| {
@@ -278,7 +272,13 @@ pub fn render_endgame_tab(
                                     .add(
                                         egui::Button::new(
                                             egui::RichText::new(format!("{}{}", mark, d.title))
-                                                .color(if solved > 0 { GREEN } else { TEXT_PRIMARY })
+                                                .color(if active {
+                                                    p.accent
+                                                } else if solved > 0 {
+                                                    p.green
+                                                } else {
+                                                    p.text_primary
+                                                })
                                                 .size(11.5)
                                                 .strong(),
                                         )
@@ -295,7 +295,7 @@ pub fn render_endgame_tab(
                                         goal_lbl,
                                         d.difficulty
                                     ))
-                                    .color(TEXT_MUTED)
+                                    .color(p.text_muted)
                                     .size(10.5),
                                 );
                             });
@@ -318,7 +318,7 @@ pub fn render_endgame_tab(
         .max_size(560.0)
         .frame(
             egui::Frame::new()
-                .fill(BG_SURFACE)
+                .fill(p.bg_surface)
                 .stroke(Stroke::NONE)
                 .inner_margin(egui::Margin::same(12)),
         )
@@ -328,13 +328,13 @@ pub fn render_endgame_tab(
                 .show(ui, |ui| {
                     ui.label(
                         egui::RichText::new(drill.category.label())
-                            .color(INFO_BLUE)
+                            .color(p.info_blue)
                             .size(11.0)
                             .strong(),
                     );
                     ui.label(
                         egui::RichText::new(&drill.title)
-                            .color(TEXT_PRIMARY)
+                            .color(p.text_primary)
                             .size(16.0)
                             .strong(),
                     );
@@ -344,17 +344,17 @@ pub fn render_endgame_tab(
                             format!("Objective: Hold the draw for {} plies", target_plies)
                         }
                     };
-                    ui.label(egui::RichText::new(goal_txt).color(TEXT_SECONDARY).size(12.0));
+                    ui.label(egui::RichText::new(goal_txt).color(p.text_secondary).size(12.0));
                     ui.add_space(8.0);
 
                     egui::Frame::new()
-                        .fill(BG_ELEVATED)
+                        .fill(p.bg_nested)
                         .corner_radius(CornerRadius::same(6))
                         .inner_margin(egui::Margin::same(10))
                         .show(ui, |ui| {
                             ui.label(
                                 egui::RichText::new(&drill.key_idea)
-                                    .color(TEXT_PRIMARY)
+                                    .color(p.text_primary)
                                     .size(12.0),
                             );
                         });
@@ -366,7 +366,7 @@ pub fn render_endgame_tab(
                         ui.horizontal(|ui| {
                             ui.label(
                                 egui::RichText::new("Elo Strength")
-                                    .color(TEXT_PRIMARY)
+                                    .color(p.text_primary)
                                     .strong()
                                     .size(12.0),
                             );
@@ -380,7 +380,7 @@ pub fn render_endgame_tab(
                             ui.label(
                                 egui::RichText::new(badge)
                                     .monospace()
-                                    .color(INFO_BLUE)
+                                    .color(p.info_blue)
                                     .size(11.5),
                             );
                         });
@@ -446,7 +446,7 @@ pub fn render_endgame_tab(
                         ui.add_space(8.0);
                         ui.label(
                             egui::RichText::new(format!("Moves played: {}", sess.history.len()))
-                                .color(TEXT_MUTED)
+                                .color(p.text_muted)
                                 .monospace()
                                 .size(11.0),
                         );
@@ -474,7 +474,7 @@ pub fn render_endgame_tab(
                                 "Stats: {} solved / {} attempts  |  Best: {}",
                                 prog.solved, prog.attempts, best_txt
                             ))
-                            .color(TEXT_MUTED)
+                            .color(p.text_muted)
                             .monospace()
                             .size(11.0),
                         );
@@ -483,7 +483,7 @@ pub fn render_endgame_tab(
         });
 
     egui::CentralPanel::default()
-        .frame(egui::Frame::new().fill(BG_BASE).inner_margin(egui::Margin::same(14)))
+        .frame(egui::Frame::new().fill(p.bg_base).inner_margin(egui::Margin::same(14)))
         .show(ui, |ui| {
             let Some(ref mut sess) = st.session else {
                 return;
@@ -491,11 +491,7 @@ pub fn render_endgame_tab(
             let arrows: Vec<BoardArrow> = sess
                 .arrows
                 .iter()
-                .map(|a| BoardArrow {
-                    from: a.from,
-                    to: a.to,
-                    color: arrow_color_for(&a.style),
-                })
+                .map(|a| BoardArrow::new(a.from, a.to, arrow_color_for(&a.style)))
                 .collect();
             let highlights: Vec<(shakmaty::Square, egui::Color32)> = sess
                 .highlights

@@ -29,8 +29,8 @@ use crate::models::{
 };
 use crate::ui::academy::{render_academy_view, AcademyHotkey, AcademyViewState};
 use crate::ui::board::{
-    board_orientation_for_game, green_arrow_color, purple_arrow_color, render_board_stage,
-    BoardArrow, BoardInteraction, BoardProps, PlayerStrip,
+    blue_arrow_color, board_orientation_for_game, green_arrow_color, purple_arrow_color,
+    render_board_stage, BoardArrow, BoardInteraction, BoardProps, PlayerStrip,
 };
 use crate::ui::diagnostics_view::{render_diagnostics_view, DiagnosticsViewState};
 use crate::ui::drills_view::{render_drills_view, DrillsSubTab, DrillsViewState, SparringSeed};
@@ -45,8 +45,8 @@ use crate::ui::review_panel::{
     render_review_panel, AnalysisTab, ReviewPanelProps, ReviewPanelState,
 };
 use crate::ui::theme::{
-    apply_theme, display_text, install_fonts, palette, theme_transition_sample, Palette,
-    ThemeTransition, ThemeTransitionPhase, UiTheme,
+    apply_theme, display_text, install_fonts, palette, studio_empty_state,
+    theme_transition_sample, Palette, ThemeTransition, ThemeTransitionPhase, UiTheme,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -1604,13 +1604,15 @@ impl TotoFishApp {
 
     fn render_topbar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let p = palette(ctx);
+        let compact = ctx.content_rect().width() < 980.0;
+        let pad_x: i8 = if compact { 10 } else { 16 };
         egui::Panel::top("topbar")
             .exact_size(52.0)
             .frame(
                 egui::Frame::new()
                     .fill(p.bg_base)
                     .stroke(egui::Stroke::new(1.0, p.border_subtle))
-                    .inner_margin(egui::Margin::symmetric(16, 8)),
+                    .inner_margin(egui::Margin::symmetric(pad_x, 8)),
             )
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
@@ -1622,10 +1624,10 @@ impl TotoFishApp {
                     let brand_resp = ui
                         .horizontal(|ui| {
                             ui.add(egui::Image::new((logo.id(), egui::vec2(28.0, 28.0))));
-                            ui.add_space(6.0);
-                            ui.label(display_text("TOTO", 15.5).color(p.accent).strong());
+                            ui.add_space(if compact { 4.0 } else { 6.0 });
+                            ui.label(display_text("TOTO", if compact { 14.0 } else { 15.5 }).color(p.accent).strong());
                             ui.spacing_mut().item_spacing.x = 0.0;
-                            ui.label(display_text("FISH", 15.5).color(p.text_primary).strong());
+                            ui.label(display_text("FISH", if compact { 14.0 } else { 15.5 }).color(p.text_primary).strong());
                         })
                         .response
                         .interact(egui::Sense::click());
@@ -1637,64 +1639,69 @@ impl TotoFishApp {
                         self.home_state.refresh(&self.store);
                     }
 
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.add_space(16.0);
+                    ui.spacing_mut().item_spacing.x = if compact { 2.0 } else { 6.0 };
+                    ui.add_space(if compact { 8.0 } else { 16.0 });
 
-                    for (view, label) in [
-                        (AppView::Home, "Home"),
-                        (AppView::Analyze, "Analyze"),
-                        (AppView::Academy, "Academy"),
-                        (AppView::Repertoire, "Repertoire"),
-                        (AppView::Diagnostics, "Insights"),
-                        (AppView::Drills, "Drills"),
-                    ] {
-                        let active = self.active_view == view;
-                        let btn = egui::Button::new(
-                            egui::RichText::new(label)
-                                .color(if active { p.text_primary } else { p.text_secondary })
-                                .strong()
-                                .size(12.5),
-                        )
-                        .fill(if active {
-                            p.accent_soft
-                        } else {
-                            egui::Color32::TRANSPARENT
-                        })
-                        .stroke(egui::Stroke::NONE)
-                        .corner_radius(egui::CornerRadius::same(8));
+                    ui.scope(|ui| {
+                        if compact {
+                            ui.style_mut().spacing.button_padding = egui::vec2(7.0, 5.0);
+                        }
+                        for (view, label) in [
+                            (AppView::Home, "Home"),
+                            (AppView::Analyze, "Analyze"),
+                            (AppView::Academy, "Academy"),
+                            (AppView::Repertoire, "Repertoire"),
+                            (AppView::Diagnostics, "Insights"),
+                            (AppView::Drills, "Drills"),
+                        ] {
+                            let active = self.active_view == view;
+                            let btn = egui::Button::new(
+                                egui::RichText::new(label)
+                                    .color(if active { p.text_primary } else { p.text_secondary })
+                                    .strong()
+                                    .size(if compact { 12.0 } else { 12.5 }),
+                            )
+                            .fill(if active {
+                                p.accent_soft
+                            } else {
+                                egui::Color32::TRANSPARENT
+                            })
+                            .stroke(egui::Stroke::NONE)
+                            .corner_radius(egui::CornerRadius::same(8));
 
-                        let resp = ui.add(btn);
-                        if resp.hovered() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            let resp = ui.add(btn);
+                            if resp.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if resp.clicked() {
+                                self.active_view = view;
+                                if view == AppView::Home {
+                                    self.home_state.refresh(&self.store);
+                                }
+                                if view == AppView::Analyze
+                                    && self.selected_game.is_some()
+                                    && self.active_review.is_none()
+                                {
+                                    self.maybe_auto_review_selected(ctx);
+                                }
+                                if view == AppView::Academy {
+                                    self.academy_state.refresh_all(&self.store);
+                                }
+                                if view == AppView::Diagnostics && self.diagnostics_state.dirty {
+                                    self.refresh_diagnostics();
+                                }
+                                if view == AppView::Repertoire {
+                                    self.repertoire_state.refresh(&self.store, None);
+                                }
+                                if view == AppView::Drills {
+                                    self.drills_state.load_all(&self.store);
+                                }
+                            }
                         }
-                        if resp.clicked() {
-                            self.active_view = view;
-                            if view == AppView::Home {
-                                self.home_state.refresh(&self.store);
-                            }
-                            if view == AppView::Analyze
-                                && self.selected_game.is_some()
-                                && self.active_review.is_none()
-                            {
-                                self.maybe_auto_review_selected(ctx);
-                            }
-                            if view == AppView::Academy {
-                                self.academy_state.refresh_all(&self.store);
-                            }
-                            if view == AppView::Diagnostics && self.diagnostics_state.dirty {
-                                self.refresh_diagnostics();
-                            }
-                            if view == AppView::Repertoire {
-                                self.repertoire_state.refresh(&self.store, None);
-                            }
-                            if view == AppView::Drills {
-                                self.drills_state.load_all(&self.store);
-                            }
-                        }
-                    }
+                    });
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.spacing_mut().item_spacing.x = if compact { 5.0 } else { 8.0 };
 
                         // Single consolidated Settings gear icon
                         if paint_gear_icon_button(ui, p) {
@@ -1725,7 +1732,7 @@ impl TotoFishApp {
                         let imp_btn = egui::Button::new(
                             egui::RichText::new("Import")
                                 .color(p.text_secondary)
-                                .size(12.0),
+                                .size(if compact { 11.5 } else { 12.0 }),
                         )
                         .fill(p.bg_elevated)
                         .stroke(egui::Stroke::NONE)
@@ -1740,50 +1747,58 @@ impl TotoFishApp {
                             self.import_modal.open = true;
                         }
 
-                        // One-click Force Sync button for saved Chess.com / Lichess accounts
-                        let sync_lbl = if self.syncing_now {
-                            "Syncing..."
+                        // One-click Force Sync (collapses to circular icon below 980px)
+                        if compact {
+                            if paint_sync_icon_button(ui, self.syncing_now, p) {
+                                self.start_force_sync_saved(ctx);
+                            }
                         } else {
-                            "Force Sync"
-                        };
-                        let sync_btn = egui::Button::new(
-                            egui::RichText::new(sync_lbl)
-                                .color(if self.syncing_now {
-                                    p.text_muted
-                                } else {
-                                    p.text_primary
-                                })
-                                .size(12.0)
-                                .strong(),
-                        )
-                        .fill(p.bg_elevated)
-                        .stroke(egui::Stroke::NONE)
-                        .corner_radius(egui::CornerRadius::same(8));
-                        if ui
-                            .add_enabled(!self.syncing_now, sync_btn)
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text("Immediately re-sync your saved Chess.com / Lichess account")
-                            .clicked()
-                        {
-                            self.start_force_sync_saved(ctx);
+                            let sync_lbl = if self.syncing_now {
+                                "Syncing..."
+                            } else {
+                                "Force Sync"
+                            };
+                            let sync_btn = egui::Button::new(
+                                egui::RichText::new(sync_lbl)
+                                    .color(if self.syncing_now {
+                                        p.text_muted
+                                    } else {
+                                        p.text_primary
+                                    })
+                                    .size(12.0)
+                                    .strong(),
+                            )
+                            .fill(p.bg_elevated)
+                            .stroke(egui::Stroke::NONE)
+                            .corner_radius(egui::CornerRadius::same(8));
+                            if ui
+                                .add_enabled(!self.syncing_now, sync_btn)
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text("Force Sync saved Chess.com / Lichess account")
+                                .clicked()
+                            {
+                                self.start_force_sync_saved(ctx);
+                            }
                         }
 
-                        // Subtle transient sync progress / status note (status auto-fades after 6s)
-                        if self.syncing_now {
-                            if let Some(ref prog) = self.sync_progress {
-                                ui.label(
-                                    egui::RichText::new(prog)
-                                        .color(p.text_secondary)
-                                        .size(11.0),
-                                );
-                            }
-                        } else if let Some((at, ok, ref msg)) = self.sync_notice {
-                            if at.elapsed() < Duration::from_secs(6) {
-                                ui.label(
-                                    egui::RichText::new(msg)
-                                        .color(if ok { p.green } else { p.accent })
-                                        .size(11.0),
-                                );
+                        // Subtle transient sync progress / status note (hidden in compact mode)
+                        if !compact {
+                            if self.syncing_now {
+                                if let Some(ref prog) = self.sync_progress {
+                                    ui.label(
+                                        egui::RichText::new(prog)
+                                            .color(p.text_secondary)
+                                            .size(11.0),
+                                    );
+                                }
+                            } else if let Some((at, ok, ref msg)) = self.sync_notice {
+                                if at.elapsed() < Duration::from_secs(6) {
+                                    ui.label(
+                                        egui::RichText::new(msg)
+                                            .color(if ok { p.green } else { p.accent })
+                                            .size(11.0),
+                                    );
+                                }
                             }
                         }
 
@@ -1793,19 +1808,21 @@ impl TotoFishApp {
                                 .engine_install_status
                                 .as_deref()
                                 .unwrap_or("Setting up Stockfish...");
-                            let lbl_resp = ui.add(
-                                egui::Button::new(
-                                    egui::RichText::new(msg).color(p.amber).size(11.0),
-                                )
-                                .frame(false),
-                            );
-                            if lbl_resp
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text("Installing Stockfish in background - click for details")
-                                .clicked()
-                            {
-                                self.settings_modal.sync_from(&self.settings);
-                                self.settings_modal.open = true;
+                            if !compact {
+                                let lbl_resp = ui.add(
+                                    egui::Button::new(
+                                        egui::RichText::new(msg).color(p.amber).size(11.0),
+                                    )
+                                    .frame(false),
+                                );
+                                if lbl_resp
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text("Installing Stockfish in background - click for details")
+                                    .clicked()
+                                {
+                                    self.settings_modal.sync_from(&self.settings);
+                                    self.settings_modal.open = true;
+                                }
                             }
                             let (dr, dresp) =
                                 ui.allocate_exact_size(egui::vec2(14.0, 18.0), egui::Sense::click());
@@ -1843,19 +1860,23 @@ impl TotoFishApp {
                                 .unwrap_or_else(|| {
                                     "Stockfish missing - click to retry auto-download".to_string()
                                 });
-                            let retry_resp = ui.add(
-                                egui::Button::new(
-                                    egui::RichText::new("Retry engine")
-                                        .color(p.accent)
-                                        .size(11.0)
-                                        .strong(),
-                                )
-                                .frame(false),
-                            );
-                            let retry_clicked = retry_resp
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text(&err_tip)
-                                .clicked();
+                            let retry_clicked = if !compact {
+                                let retry_resp = ui.add(
+                                    egui::Button::new(
+                                        egui::RichText::new("Retry engine")
+                                            .color(p.accent)
+                                            .size(11.0)
+                                            .strong(),
+                                    )
+                                    .frame(false),
+                                );
+                                retry_resp
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text(&err_tip)
+                                    .clicked()
+                            } else {
+                                false
+                            };
                             let (dr, dresp) =
                                 ui.allocate_exact_size(egui::vec2(14.0, 18.0), egui::Sense::click());
                             ui.painter().circle_filled(dr.center(), 4.2, p.accent);
@@ -1863,7 +1884,7 @@ impl TotoFishApp {
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .on_hover_text(&err_tip)
                                 .clicked();
-                            if retry_clicked {
+                            if retry_clicked || (compact && dot_clicked) {
                                 self.start_stockfish_install(ctx);
                             } else if dot_clicked {
                                 self.settings_modal.sync_from(&self.settings);
@@ -1962,76 +1983,83 @@ impl TotoFishApp {
                     let mut open_id: Option<i64> = None;
                     let mut delete_id: Option<i64> = None;
                     let row_height = 50.0;
-                    egui::ScrollArea::vertical()
-                        .id_salt("games_list")
-                        .show_rows(ui, row_height, self.games.len(), |ui, row_range| {
-                            if self.games.is_empty() {
-                                ui.label(
-                                    egui::RichText::new("No games yet. Click Import to sync or load a PGN.")
-                                        .color(p.text_muted)
-                                        .size(11.5),
-                                );
-                                return;
-                            }
-                            let selected_id = self.selected_game.as_ref().map(|g| g.id);
-                            for g in &self.games[row_range] {
-                                let active = selected_id == Some(g.id);
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(ui.available_width(), row_height - 4.0),
-                                    egui::Layout::top_down(egui::Align::Min),
-                                    |ui| {
-                                        egui::Frame::new()
-                                            .fill(if active {
-                                                p.bg_elevated
-                                            } else {
-                                                egui::Color32::TRANSPARENT
-                                            })
-                                            .stroke(egui::Stroke::NONE)
-                                            .corner_radius(egui::CornerRadius::same(8))
-                                            .inner_margin(egui::Margin::symmetric(8, 5))
-                                            .show(ui, |ui| {
-                                                ui.horizontal(|ui| {
-                                                    let title = format!("{} vs {}", g.white_player, g.black_player);
-                                                    if ui
-                                                        .add(
-                                                            egui::Button::new(
-                                                                egui::RichText::new(title)
-                                                                    .color(p.text_primary)
-                                                                    .strong()
-                                                                    .size(11.5),
+                    if self.games.is_empty() {
+                        if studio_empty_state(
+                            ui,
+                            "analyze_empty_games",
+                            "No games yet",
+                            "Sync Chess.com or Lichess, or import a PGN file to start reviewing.",
+                            Some("Import Games"),
+                            p,
+                        ) {
+                            self.import_modal.status = None;
+                            self.import_modal.error = None;
+                            self.import_modal.open = true;
+                        }
+                    } else {
+                        egui::ScrollArea::vertical()
+                            .id_salt("games_list")
+                            .show_rows(ui, row_height, self.games.len(), |ui, row_range| {
+                                let selected_id = self.selected_game.as_ref().map(|g| g.id);
+                                for g in &self.games[row_range] {
+                                    let active = selected_id == Some(g.id);
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(ui.available_width(), row_height - 4.0),
+                                        egui::Layout::top_down(egui::Align::Min),
+                                        |ui| {
+                                            egui::Frame::new()
+                                                .fill(if active {
+                                                    p.bg_elevated
+                                                } else {
+                                                    egui::Color32::TRANSPARENT
+                                                })
+                                                .stroke(egui::Stroke::NONE)
+                                                .corner_radius(egui::CornerRadius::same(8))
+                                                .inner_margin(egui::Margin::symmetric(8, 5))
+                                                .show(ui, |ui| {
+                                                    ui.horizontal(|ui| {
+                                                        let title = format!("{} vs {}", g.white_player, g.black_player);
+                                                        if ui
+                                                            .add(
+                                                                egui::Button::new(
+                                                                    egui::RichText::new(title)
+                                                                        .color(p.text_primary)
+                                                                        .strong()
+                                                                        .size(11.5),
+                                                                )
+                                                                .truncate()
+                                                                .frame(false),
                                                             )
-                                                            .truncate()
-                                                            .frame(false),
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        open_id = Some(g.id);
-                                                    }
-                                                    ui.with_layout(
-                                                        egui::Layout::right_to_left(egui::Align::Center),
-                                                        |ui| {
-                                                            if ui.small_button("x").clicked() {
-                                                                delete_id = Some(g.id);
-                                                            }
-                                                        },
+                                                            .clicked()
+                                                        {
+                                                            open_id = Some(g.id);
+                                                        }
+                                                        ui.with_layout(
+                                                            egui::Layout::right_to_left(egui::Align::Center),
+                                                            |ui| {
+                                                                if ui.small_button("x").clicked() {
+                                                                    delete_id = Some(g.id);
+                                                                }
+                                                            },
+                                                        );
+                                                    });
+                                                    let acc_txt = match (g.white_accuracy, g.black_accuracy) {
+                                                        (Some(w), Some(b)) => format!("W {:.0}% / B {:.0}%", w, b),
+                                                        _ => "unreviewed".to_string(),
+                                                    };
+                                                    ui.label(
+                                                        egui::RichText::new(format!("{}  |  {}  |  {}", g.result, g.source, acc_txt))
+                                                            .monospace()
+                                                            .color(p.text_muted)
+                                                            .size(10.5),
                                                     );
                                                 });
-                                                let acc_txt = match (g.white_accuracy, g.black_accuracy) {
-                                                    (Some(w), Some(b)) => format!("W {:.0}% / B {:.0}%", w, b),
-                                                    _ => "unreviewed".to_string(),
-                                                };
-                                                ui.label(
-                                                    egui::RichText::new(format!("{}  |  {}  |  {}", g.result, g.source, acc_txt))
-                                                        .monospace()
-                                                        .color(p.text_muted)
-                                                        .size(10.5),
-                                                );
-                                            });
-                                    },
-                                );
-                                ui.add_space(4.0);
-                            }
-                        });
+                                        },
+                                    );
+                                    ui.add_space(4.0);
+                                }
+                            });
+                    }
 
                     if let Some(id) = delete_id {
                         let _ = self.store.delete_game(id);
@@ -2071,6 +2099,23 @@ impl TotoFishApp {
         if let Some(ref hover_uci) = self.review_panel.hovered_arrow_uci {
             if let Some(a) = BoardArrow::from_uci(hover_uci, purple_arrow_color()) {
                 arrows.push(a);
+            }
+        } else if self.review_panel.active_tab == AnalysisTab::Deep {
+            if let Some(ref snap) = self.deep_snapshot {
+                if snap.fen == active_fen {
+                    for line in snap.lines.iter().take(3) {
+                        if let Some(first_uci) = line.pv.first() {
+                            let col = match line.multipv {
+                                1 => green_arrow_color(),
+                                2 => blue_arrow_color(),
+                                _ => purple_arrow_color(),
+                            };
+                            if let Some(a) = BoardArrow::from_uci(first_uci, col) {
+                                arrows.push(a.with_badge(line.multipv as u8));
+                            }
+                        }
+                    }
+                }
             }
         } else if !is_exploring && self.current_ply > 0 {
             if let Some(mv) = self.active_review.as_ref().and_then(|r| r.moves.get(self.current_ply - 1)) {
@@ -2731,6 +2776,57 @@ fn persist_imported(
     store.upsert_games_batch(&games).unwrap_or((0, 0, None))
 }
 
+/// Crisp vector circular refresh icon button for compact topbar Force Sync.
+fn paint_sync_icon_button(ui: &mut egui::Ui, syncing: bool, p: crate::ui::theme::Palette) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::click());
+    let hovered = !syncing && resp.hovered();
+    let bg = if hovered {
+        p.bg_elevated
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    let fg = if syncing {
+        p.text_muted
+    } else if hovered {
+        p.text_primary
+    } else {
+        p.text_secondary
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, egui::CornerRadius::same(8), bg);
+
+    let c = rect.center();
+    let r = 6.2_f32;
+    let stroke = egui::Stroke::new(1.7, fg);
+    // two curved arc segments with small arrowheads
+    for start_deg in [20.0_f32, 200.0_f32] {
+        let mut pts = Vec::with_capacity(10);
+        for i in 0..=9 {
+            let ang = (start_deg + i as f32 * 14.0).to_radians();
+            pts.push(c + egui::vec2(ang.cos() * r, ang.sin() * r));
+        }
+        if let (Some(&tip), Some(&prev)) = (pts.last(), pts.get(pts.len() - 2)) {
+            let dir = (tip - prev).normalized();
+            let perp = egui::vec2(-dir.y, dir.x);
+            painter.add(egui::Shape::line(pts, stroke));
+            painter.line_segment([tip, tip - dir * 3.0 + perp * 2.2], stroke);
+            painter.line_segment([tip, tip - dir * 3.0 - perp * 2.2], stroke);
+        }
+    }
+
+    let tip = if syncing {
+        "Syncing saved accounts..."
+    } else {
+        "Force Sync saved Chess.com / Lichess account"
+    };
+    let resp = resp.on_hover_text(tip);
+    if !syncing {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    } else {
+        false
+    }
+}
+
 /// Crisp vector Gear icon button for consolidated Settings in the top-right header.
 fn paint_gear_icon_button(ui: &mut egui::Ui, p: crate::ui::theme::Palette) -> bool {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::click());
@@ -2955,13 +3051,8 @@ impl eframe::App for TotoFishApp {
                     );
                 }
                 AppView::Diagnostics => {
-                    let diag_bg = if p.is_light {
-                        p.bg_base
-                    } else {
-                        egui::Color32::BLACK
-                    };
                     egui::Frame::new()
-                        .fill(diag_bg)
+                        .fill(p.bg_base)
                         .inner_margin(egui::Margin::symmetric(20, 14))
                         .show(ui, |ui| {
                             let act = render_diagnostics_view(
@@ -2974,6 +3065,11 @@ impl eframe::App for TotoFishApp {
                             );
                         if act.refresh {
                             self.refresh_diagnostics();
+                        }
+                        if act.open_import {
+                            self.import_modal.status = None;
+                            self.import_modal.error = None;
+                            self.import_modal.open = true;
                         }
                         if let Some((mode, limit)) = act.start_batch {
                             self.start_batch_review(&ctx, mode, limit);

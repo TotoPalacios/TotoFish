@@ -20,10 +20,7 @@ use crate::ui::academy::{
 };
 use crate::ui::board::{render_board_stage, BoardArrow, BoardInteraction, BoardProps, PlayerStrip};
 use crate::ui::pieces::PieceTextures;
-use crate::ui::theme::{
-    ACCENT_RED, AMBER, BG_BASE, BG_ELEVATED, BG_SURFACE, GREEN, INFO_BLUE, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY,
-};
+use crate::ui::theme::palette;
 
 pub struct GuessMoveTabState {
     pub progress: HashMap<String, MasterGameProgress>,
@@ -184,6 +181,7 @@ pub fn render_guess_move_tab(
     let mut actions = AcademyUiActions::default();
     let games = curated_master_games();
 
+    let p = palette(ui.ctx());
     egui::Panel::left("academy_guess_sidebar")
         .resizable(true)
         .default_size(275.0)
@@ -191,14 +189,14 @@ pub fn render_guess_move_tab(
         .max_size(360.0)
         .frame(
             egui::Frame::new()
-                .fill(BG_SURFACE)
+                .fill(p.bg_surface)
                 .stroke(Stroke::NONE)
                 .inner_margin(egui::Margin::same(10)),
         )
         .show(ui, |ui| {
             ui.label(
                 egui::RichText::new("MASTER GAME STUDIES")
-                    .color(TEXT_MUTED)
+                    .color(p.text_muted)
                     .size(10.5)
                     .strong(),
             );
@@ -210,20 +208,16 @@ pub fn render_guess_move_tab(
                     for (idx, g) in games.iter().enumerate() {
                         let active = st.selected_game_idx == idx;
                         let prog = st.progress.get(&g.id);
-                        let done = prog.map(|p| p.completed).unwrap_or(false);
+                        let done = prog.map(|pr| pr.completed).unwrap_or(false);
                         let max_s = (g.checkpoints.len() as u32) * 100;
-                        let best = prog.map(|p| p.best_score).unwrap_or(0);
+                        let best = prog.map(|pr| pr.best_score).unwrap_or(0);
                         egui::Frame::new()
                             .fill(if active {
-                                BG_ELEVATED
+                                p.bg_nested
                             } else {
                                 egui::Color32::TRANSPARENT
                             })
-                            .stroke(if active {
-                                Stroke::new(1.0, ACCENT_RED)
-                            } else {
-                                Stroke::NONE
-                            })
+                            .stroke(Stroke::NONE)
                             .corner_radius(CornerRadius::same(6))
                             .inner_margin(egui::Margin::symmetric(8, 6))
                             .show(ui, |ui| {
@@ -232,7 +226,13 @@ pub fn render_guess_move_tab(
                                     .add(
                                         egui::Button::new(
                                             egui::RichText::new(format!("{}{}", mark, g.title))
-                                                .color(if done { GREEN } else { TEXT_PRIMARY })
+                                                .color(if active {
+                                                    p.accent
+                                                } else if done {
+                                                    p.green
+                                                } else {
+                                                    p.text_primary
+                                                })
                                                 .size(12.0)
                                                 .strong(),
                                         )
@@ -244,7 +244,7 @@ pub fn render_guess_move_tab(
                                 }
                                 ui.label(
                                     egui::RichText::new(format!("{}  |  {}", g.theme, g.difficulty))
-                                        .color(TEXT_SECONDARY)
+                                        .color(p.text_secondary)
                                         .size(10.5),
                                 );
                                 ui.label(
@@ -252,7 +252,7 @@ pub fn render_guess_move_tab(
                                         "Side: {}  |  Best: {}/{}",
                                         g.focus_color, best, max_s
                                     ))
-                                    .color(TEXT_MUTED)
+                                    .color(p.text_muted)
                                     .monospace()
                                     .size(10.5),
                                 );
@@ -276,7 +276,7 @@ pub fn render_guess_move_tab(
         .max_size(560.0)
         .frame(
             egui::Frame::new()
-                .fill(BG_SURFACE)
+                .fill(p.bg_surface)
                 .stroke(Stroke::NONE)
                 .inner_margin(egui::Margin::same(12)),
         )
@@ -286,26 +286,26 @@ pub fn render_guess_move_tab(
                 .show(ui, |ui| {
                     ui.label(
                         egui::RichText::new(format!("{}  |  {}", game.theme, game.difficulty))
-                            .color(INFO_BLUE)
+                            .color(p.info_blue)
                             .size(11.0)
                             .strong(),
                     );
                     ui.label(
                         egui::RichText::new(&game.title)
-                            .color(TEXT_PRIMARY)
+                            .color(p.text_primary)
                             .size(16.0)
                             .strong(),
                     );
                     ui.label(
                         egui::RichText::new(&game.summary)
-                            .color(TEXT_SECONDARY)
+                            .color(p.text_secondary)
                             .size(12.0),
                     );
                     ui.add_space(6.0);
 
                     let max_s = (game.checkpoints.len() as u32) * 100;
                     egui::Frame::new()
-                        .fill(BG_ELEVATED)
+                        .fill(p.bg_nested)
                         .corner_radius(CornerRadius::same(6))
                         .inner_margin(egui::Margin::symmetric(10, 6))
                         .show(ui, |ui| {
@@ -316,7 +316,7 @@ pub fn render_guess_move_tab(
                                         (st.checkpoint_idx + 1).min(game.checkpoints.len()),
                                         game.checkpoints.len()
                                     ))
-                                    .color(TEXT_PRIMARY)
+                                    .color(p.text_primary)
                                     .monospace(),
                                 );
                                 ui.with_layout(
@@ -327,7 +327,7 @@ pub fn render_guess_move_tab(
                                                 "Score: {}/{}",
                                                 st.run_score, max_s
                                             ))
-                                            .color(GREEN)
+                                            .color(p.green)
                                             .strong()
                                             .monospace(),
                                         );
@@ -340,7 +340,7 @@ pub fn render_guess_move_tab(
                     if st.replay_mode {
                         ui.label(
                             egui::RichText::new("Replaying full study game. Use < / > or arrow keys.")
-                                .color(INFO_BLUE)
+                                .color(p.info_blue)
                                 .size(12.0),
                         );
                         ui.add_space(6.0);
@@ -366,7 +366,7 @@ pub fn render_guess_move_tab(
                     if let Some(cp) = game.checkpoints.get(st.checkpoint_idx) {
                         ui.label(
                             egui::RichText::new(format!("Theme: {}", cp.theme_tag))
-                                .color(TEXT_MUTED)
+                                .color(p.text_muted)
                                 .size(11.0),
                         );
                         if let Some(ref sess) = st.session {
@@ -379,17 +379,17 @@ pub fn render_guess_move_tab(
 
                     if let Some(ref sc) = st.last_score {
                         egui::Frame::new()
-                            .fill(BG_ELEVATED)
+                            .fill(p.bg_nested)
                             .stroke(Stroke::NONE)
                             .corner_radius(CornerRadius::same(8))
                             .inner_margin(egui::Margin::same(10))
                             .show(ui, |ui| {
                                 let pts_col = if sc.points >= 85 {
-                                    GREEN
+                                    p.green
                                 } else if sc.points >= 55 {
-                                    AMBER
+                                    p.amber
                                 } else {
-                                    ACCENT_RED
+                                    p.accent
                                 };
                                 ui.label(
                                     egui::RichText::new(format!("{} pts", sc.points))
@@ -461,7 +461,7 @@ pub fn render_guess_move_tab(
         });
 
     egui::CentralPanel::default()
-        .frame(egui::Frame::new().fill(BG_BASE).inner_margin(egui::Margin::same(14)))
+        .frame(egui::Frame::new().fill(p.bg_base).inner_margin(egui::Margin::same(14)))
         .show(ui, |ui| {
             let Some(ref mut sess) = st.session else {
                 return;
@@ -474,11 +474,7 @@ pub fn render_guess_move_tab(
             } else {
                 sess.arrows
                     .iter()
-                    .map(|a| BoardArrow {
-                        from: a.from,
-                        to: a.to,
-                        color: arrow_color_for(&a.style),
-                    })
+                    .map(|a| BoardArrow::new(a.from, a.to, arrow_color_for(&a.style)))
                     .collect()
             };
             let props = BoardProps {

@@ -19,10 +19,7 @@ use crate::ui::board::{
     square_highlight_color, BoardArrow,
 };
 use crate::ui::pieces::PieceTextures;
-use crate::ui::theme::{
-    ACCENT_RED, AMBER, BG_BASE, BG_ELEVATED, BG_SURFACE, GREEN, INFO_BLUE, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY,
-};
+use crate::ui::theme::{palette, studio_underline_tabs};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AcademySubTab {
@@ -154,14 +151,15 @@ pub fn render_academy_view(
 ) -> AcademyUiActions {
     state.ensure_loaded(store);
     let mut actions = AcademyUiActions::default();
+    let p = palette(ctx);
 
     egui::Panel::top("academy_subnav")
         .exact_size(40.0)
         .frame(
             egui::Frame::new()
-                .fill(BG_SURFACE)
+                .fill(p.bg_surface)
                 .stroke(Stroke::NONE)
-                .inner_margin(egui::Margin::symmetric(12, 4)),
+                .inner_margin(egui::Margin::symmetric(14, 8)),
         )
         .show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -192,25 +190,18 @@ pub fn render_academy_view(
                     ),
                 ];
 
-                for (tab, label) in tabs {
-                    let active = state.active_tab == tab;
-                    let text = egui::RichText::new(label)
-                        .color(if active { TEXT_PRIMARY } else { TEXT_SECONDARY })
-                        .strong()
-                        .size(12.0);
-                    let resp = ui.selectable_label(active, text);
-                    if resp.clicked() {
-                        state.active_tab = tab;
-                        state.refresh_overview(store);
-                    }
-                    ui.add_space(6.0);
+                if let Some(next_tab) =
+                    studio_underline_tabs(ui, "academy_subnav_tabs", &tabs, state.active_tab, p)
+                {
+                    state.active_tab = next_tab;
+                    state.refresh_overview(store);
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let (msg, col) = if engine_available {
-                        ("Engine ready", GREEN)
+                        ("Engine ready", p.green)
                     } else {
-                        ("No engine (fallback scoring)", AMBER)
+                        ("No engine (fallback scoring)", p.amber)
                     };
                     ui.label(egui::RichText::new(msg).color(col).size(11.0));
                 });
@@ -219,7 +210,7 @@ pub fn render_academy_view(
 
     let mut overview_dirty = false;
     egui::CentralPanel::default()
-        .frame(egui::Frame::new().fill(BG_BASE).inner_margin(egui::Margin::same(0)))
+        .frame(egui::Frame::new().fill(p.bg_base).inner_margin(egui::Margin::same(0)))
         .show(ui, |ui| match state.active_tab {
             AcademySubTab::Curriculum => {
                 if curriculum_tab::render_curriculum_tab(
@@ -333,11 +324,7 @@ pub fn arrows_from_specs(specs: &[(String, String, String)]) -> Vec<BoardArrow> 
         .filter_map(|(f, t, st)| {
             let from = Square::from_ascii(f.as_bytes()).ok()?;
             let to = Square::from_ascii(t.as_bytes()).ok()?;
-            Some(BoardArrow {
-                from,
-                to,
-                color: arrow_color_for(st),
-            })
+            Some(BoardArrow::new(from, to, arrow_color_for(st)))
         })
         .collect()
 }
@@ -353,14 +340,15 @@ pub fn highlights_from_specs(specs: &[(String, String)]) -> Vec<(Square, Color32
 }
 
 pub fn feedback_banner(ui: &mut Ui, fb: &SessionFeedback) {
+    let p = palette(ui.ctx());
     let (accent, bg) = match fb.tone {
-        FeedbackTone::Good => (GREEN, Color32::from_rgba_unmultiplied(GREEN.r(), GREEN.g(), GREEN.b(), 26)),
-        FeedbackTone::Warn => (AMBER, Color32::from_rgba_unmultiplied(AMBER.r(), AMBER.g(), AMBER.b(), 26)),
+        FeedbackTone::Good => (p.green, Color32::from_rgba_unmultiplied(p.green.r(), p.green.g(), p.green.b(), 26)),
+        FeedbackTone::Warn => (p.amber, Color32::from_rgba_unmultiplied(p.amber.r(), p.amber.g(), p.amber.b(), 26)),
         FeedbackTone::Bad => (
-            ACCENT_RED,
-            Color32::from_rgba_unmultiplied(ACCENT_RED.r(), ACCENT_RED.g(), ACCENT_RED.b(), 26),
+            p.accent,
+            Color32::from_rgba_unmultiplied(p.accent.r(), p.accent.g(), p.accent.b(), 26),
         ),
-        FeedbackTone::Neutral => (BG_ELEVATED, BG_ELEVATED),
+        FeedbackTone::Neutral => (p.bg_nested, p.bg_nested),
     };
     egui::Frame::new()
         .fill(bg)
@@ -369,7 +357,7 @@ pub fn feedback_banner(ui: &mut Ui, fb: &SessionFeedback) {
         .inner_margin(egui::Margin::symmetric(10, 8))
         .show(ui, |ui| {
             let text_col = if matches!(fb.tone, FeedbackTone::Neutral) {
-                TEXT_PRIMARY
+                p.text_primary
             } else {
                 accent
             };
@@ -378,23 +366,31 @@ pub fn feedback_banner(ui: &mut Ui, fb: &SessionFeedback) {
 }
 
 pub fn progress_bar_compact(ui: &mut Ui, fraction: f32, label: &str) {
+    let p = palette(ui.ctx());
     let clamped = fraction.clamp(0.0, 1.0);
     let desired = egui::vec2(ui.available_width(), 16.0);
     let (rect, _) = ui.allocate_exact_size(desired, egui::Sense::hover());
+    let anim_f = ui
+        .ctx()
+        .animate_value_with_time(
+            egui::Id::unique(("acad_prog", ui.next_auto_id())),
+            clamped,
+            0.24,
+        )
+        .clamp(0.0, 1.0);
     ui.painter()
-        .rect_filled(rect, CornerRadius::same(4), BG_ELEVATED);
-    if clamped > 0.0 {
+        .rect_filled(rect, CornerRadius::same(4), p.track);
+    if anim_f > 0.004 {
         let mut fill = rect;
-        fill.set_width(rect.width() * clamped);
+        fill.set_width(rect.width() * anim_f);
         ui.painter()
-            .rect_filled(fill, CornerRadius::same(4), INFO_BLUE);
+            .rect_filled(fill, CornerRadius::same(4), p.info_blue);
     }
     ui.painter().text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
         label,
         egui::FontId::proportional(10.5),
-        TEXT_PRIMARY,
+        p.text_primary,
     );
-    let _ = TEXT_MUTED;
 }

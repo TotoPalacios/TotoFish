@@ -13,9 +13,7 @@ use crate::chess_util::{
 };
 use crate::config::BoardTheme;
 use crate::ui::pieces::PieceTextures;
-use crate::ui::theme::{
-    board_colors, grade_meta, ACCENT_RED, BORDER, GREEN, INFO_BLUE, TEXT_PRIMARY,
-};
+use crate::ui::theme::{board_colors, grade_meta, palette, ACCENT_RED, GREEN, INFO_BLUE};
 
 const WHEEL_STEP_THRESHOLD: f32 = 24.0;
 const WHEEL_COOLDOWN_MS: u64 = 35;
@@ -224,12 +222,27 @@ pub struct BoardArrow {
     pub from: Square,
     pub to: Square,
     pub color: Color32,
+    pub badge: Option<u8>,
 }
 
 impl BoardArrow {
+    pub fn new(from: Square, to: Square, color: Color32) -> Self {
+        Self {
+            from,
+            to,
+            color,
+            badge: None,
+        }
+    }
+
+    pub fn with_badge(mut self, rank: u8) -> Self {
+        self.badge = Some(rank);
+        self
+    }
+
     pub fn from_uci(uci: &str, color: Color32) -> Option<Self> {
         let (from, to) = split_uci(uci)?;
-        Some(Self { from, to, color })
+        Some(Self::new(from, to, color))
     }
 }
 
@@ -263,7 +276,7 @@ pub struct BoardInteraction {
     pub pill_toast: Option<ActivePillToast>,
     pub mate_started_at: Option<Instant>,
     pub was_checkmate: bool,
-    pub arrow_sig: Vec<(Square, Square, Color32)>,
+    pub arrow_sig: Vec<(Square, Square, Color32, Option<u8>)>,
     pub arrow_started_at: Option<Instant>,
 }
 
@@ -380,8 +393,10 @@ impl BoardInteraction {
         }
 
         // smooth arrow draw/fade when arrows change
-        let new_sig: Vec<(Square, Square, Color32)> =
-            arrows.iter().map(|a| (a.from, a.to, a.color)).collect();
+        let new_sig: Vec<(Square, Square, Color32, Option<u8>)> = arrows
+            .iter()
+            .map(|a| (a.from, a.to, a.color, a.badge))
+            .collect();
         if new_sig != self.arrow_sig {
             self.arrow_sig = new_sig;
             self.arrow_started_at = if self.arrow_sig.is_empty() {
@@ -461,25 +476,129 @@ fn screen_to_sq(pos: Pos2, rect: Rect, sq_size: f32, orientation: Color) -> Opti
     Some(Square::from_coords(File::ALL[f], Rank::ALL[r]))
 }
 
+pub fn is_knight_delta(from: Square, to: Square) -> bool {
+    let df = (from.file() as i32 - to.file() as i32).abs();
+    let dr = (from.rank() as i32 - to.rank() as i32).abs();
+    (df == 1 && dr == 2) || (df == 2 && dr == 1)
+}
+
+pub fn knight_arrow_points(from: Pos2, to: Pos2, steps: usize) -> Vec<Pos2> {
+    let n = steps.max(4);
+    let dx = (to.x - from.x).abs();
+    let dy = (to.y - from.y).abs();
+    // curve around the L-bend corner matching the longer leg first
+    let ctrl = if dx > dy {
+        Pos2::new(to.x, from.y)
+    } else {
+        Pos2::new(from.x, to.y)
+    };
+    let mut pts = Vec::with_capacity(n + 1);
+    for i in 0..=n {
+        let t = i as f32 / n as f32;
+        let u = 1.0 - t;
+        let x = u * u * from.x + 2.0 * u * t * ctrl.x + t * t * to.x;
+        let y = u * u * from.y + 2.0 * u * t * ctrl.y + t * t * to.y;
+        pts.push(Pos2::new(x, y));
+    }
+    pts
+}
+
 fn paint_arrow_animated(
+    painter: &egui::Painter,
+    arr: &BoardArrow,
+    from: Pos2,
+    to: Pos2,
+    sq_size: f32,
+    progress: f32,
+) {
+    let k = cubic_ease_out(progress);
+    if k <= 0.02 {
+        return;
+    }
+    let alpha = ((arr.color.a() as f32) * k).round().clamp(0.0, 255.0) as u8;
+    let faded = Color32::from_rgba_unmultiplied(arr.color.r(), arr.color.g(), arr.color.b(), alpha);
+    let curved = is_knight_delta(arr.from, arr.to);
+    if curved {
+        paint_knight_arrow(painter, from, to, sq_size, faded, 0.25 + 0.75 * k);
+    } else {
+        let draw_to = Pos2::new(
+            from.x + (to.x - from.x) * (0.25 + 0.75 * k),
+            from.y + (to.y - from.y) * (0.25 + 0.75 * k),
+        );
+        paint_arrow(painter, from, draw_to, sq_size, faded);
+    }
+    if let Some(rank) = arr.badge {
+        paint_arrow_badge(painter, from, to, sq_size, rank, arr.color, k);
+    }
+}
+
+fn paint_arrow_badge(
+    painter: &egui::Painter,
+    from: Pos2,
+    to: Pos2,
+    sq_size: f32,
+    rank: u8,
+    color: Color32,
+    alpha_t: f32,
+) {
+    let vec = to - from;
+    let len = vec.length();
+    if len < 4.0 {
+        return;
+    }
+    let r = (sq_size * 0.15).max(8.0);
+    let center = Pos2::new(to.x + sq_size * 0.22, to.y - sq_size * 0.22);
+    let bg_a = (240.0 * alpha_t).round().clamp(0.0, 255.0) as u8;
+    let bg = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), bg_a);
+    let ink = Color32::from_rgba_unmultiplied(0x0D, 0x11, 0x17, bg_a);
+    painter.circle(center, r, bg, Stroke::new(1.2, ink));
+    painter.text(
+        center,
+        Align2::CENTER_CENTER,
+        rank.to_string(),
+        FontId::monospace((r * 1.15).max(9.0)),
+        ink,
+    );
+}
+
+fn paint_knight_arrow(
     painter: &egui::Painter,
     from: Pos2,
     to: Pos2,
     sq_size: f32,
     color: Color32,
-    progress: f32,
+    draw_frac: f32,
 ) {
-    let k = cubic_ease_out(progress);
-    if k <= 0.01 {
+    let full = knight_arrow_points(from, to, 18);
+    let max_idx = ((full.len() - 1) as f32 * draw_frac.clamp(0.05, 1.0))
+        .round()
+        .clamp(1.0, (full.len() - 1) as f32) as usize;
+    let pts = &full[..=max_idx];
+    let tip = pts[pts.len() - 1];
+    let prev = pts[pts.len().saturating_sub(2)];
+    let tang = tip - prev;
+    let t_len = tang.length();
+    if t_len < 1.0 {
         return;
     }
-    let alpha = ((color.a() as f32) * k).round().clamp(0.0, 255.0) as u8;
-    let faded = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha);
-    let draw_to = Pos2::new(
-        from.x + (to.x - from.x) * (0.25 + 0.75 * k),
-        from.y + (to.y - from.y) * (0.25 + 0.75 * k),
-    );
-    paint_arrow(painter, from, draw_to, sq_size, faded);
+    let dir = tang / t_len;
+    let perp = Vec2::new(-dir.y, dir.x);
+    let head_len = (sq_size * 0.30).min(t_len * 3.2);
+    let head_w = sq_size * 0.22;
+    let shaft_w = sq_size * 0.13;
+    let shaft_end = tip - dir * (head_len * 0.72);
+    let mut shaft_pts: Vec<Pos2> = pts[..pts.len() - 1].to_vec();
+    shaft_pts.push(shaft_end);
+    painter.add(Shape::line(shaft_pts, Stroke::new(shaft_w, color)));
+    painter.add(Shape::convex_polygon(
+        vec![
+            tip,
+            shaft_end + perp * head_w,
+            shaft_end - perp * head_w,
+        ],
+        color,
+        Stroke::NONE,
+    ));
 }
 
 fn paint_arrow(painter: &egui::Painter, from: Pos2, to: Pos2, sq_size: f32, color: Color32) {
@@ -652,20 +771,30 @@ fn paint_expanding_pill_toast(
     }
 }
 
-fn render_eval_bar(ui: &mut Ui, height: f32, cp: Option<i32>, mate: Option<i32>, flipped: bool) {
-    let pal = crate::ui::theme::palette(ui.ctx());
+pub fn eval_bar_target_pct(cp: Option<i32>, mate: Option<i32>) -> f32 {
+    (eval_to_win_pct(cp, mate) / 100.0).clamp(0.03, 0.97) as f32
+}
+
+fn render_eval_bar(
+    ui: &mut Ui,
+    id_salt: &str,
+    height: f32,
+    cp: Option<i32>,
+    mate: Option<i32>,
+    flipped: bool,
+) {
+    let pal = palette(ui.ctx());
     let width = 34.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
     let painter = ui.painter_at(rect);
-    let white_pct = (eval_to_win_pct(cp, mate) / 100.0).clamp(0.03, 0.97) as f32;
+    let target_pct = eval_bar_target_pct(cp, mate);
+    let white_pct = ui
+        .ctx()
+        .animate_value_with_time(Id::unique(("eval_bar_pct", id_salt)), target_pct, 0.26)
+        .clamp(0.03, 0.97);
 
-    // Outer sleek dark capsule (borderless pure studio surface)
-    let capsule_bg = if pal.is_light {
-        pal.bg_surface
-    } else {
-        pal.bg_surface
-    };
-    painter.rect_filled(rect, CornerRadius::same(8), capsule_bg);
+    // borderless studio capsule
+    painter.rect_filled(rect, CornerRadius::same(8), pal.bg_surface);
 
     let label = format_eval(cp, mate);
     painter.text(
@@ -692,6 +821,13 @@ fn render_eval_bar(ui: &mut Ui, height: f32, cp: Option<i32>, mate: Option<i32>,
     };
     painter.rect_filled(w_rect, CornerRadius::same(4), light_col);
 
+    // 1px midpoint tick marking 0.0 equality
+    let mid_y = track.center().y;
+    painter.line_segment(
+        [Pos2::new(track.left() - 2.0, mid_y), Pos2::new(track.right() + 2.0, mid_y)],
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(0x8A, 0x8A, 0x94, 150)),
+    );
+
     let pct_lbl = format!("{:.0}%", white_pct * 100.0);
     painter.text(
         Pos2::new(rect.center().x, rect.bottom() - 12.0),
@@ -715,6 +851,14 @@ fn render_player_strip(ui: &mut Ui, width: f32, p: &PlayerStrip<'_>, mat_lead: i
             };
             let (sr, _) = ui.allocate_exact_size(Vec2::splat(11.0), Sense::hover());
             ui.painter().rect_filled(sr, CornerRadius::same(3), swatch_color);
+            if pal.is_light && p.color == Color::White {
+                ui.painter().rect_stroke(
+                    sr,
+                    CornerRadius::same(3),
+                    Stroke::new(1.0, pal.border),
+                    StrokeKind::Inside,
+                );
+            }
             ui.label(
                 egui::RichText::new(p.name)
                     .color(pal.text_primary)
@@ -842,6 +986,7 @@ pub fn render_board_stage(
             if props.show_eval_bar {
                 render_eval_bar(
                     ui,
+                    props.id_salt,
                     board_size,
                     props.eval_cp,
                     props.eval_mate,
@@ -1179,18 +1324,17 @@ pub fn render_board_stage(
             for arr in props.arrows {
                 let fc = sq_to_screen(arr.from, rect, sq_size, props.orientation).center();
                 let tc = sq_to_screen(arr.to, rect, sq_size, props.orientation).center();
-                paint_arrow_animated(&painter, fc, tc, sq_size, arr.color, arrow_t);
+                paint_arrow_animated(&painter, arr, fc, tc, sq_size, arrow_t);
             }
             for &(a, b) in &state.user_arrows {
                 let fc = sq_to_screen(a, rect, sq_size, props.orientation).center();
                 let tc = sq_to_screen(b, rect, sq_size, props.orientation).center();
-                paint_arrow(
-                    &painter,
-                    fc,
-                    tc,
-                    sq_size,
-                    Color32::from_rgba_unmultiplied(0x38, 0xBD, 0xF8, 190),
-                );
+                let ucol = Color32::from_rgba_unmultiplied(0x38, 0xBD, 0xF8, 190);
+                if is_knight_delta(a, b) {
+                    paint_knight_arrow(&painter, fc, tc, sq_size, ucol, 1.0);
+                } else {
+                    paint_arrow(&painter, fc, tc, sq_size, ucol);
+                }
             }
 
             // 5. badges, checkmate burst, and expanding pill toasts (unclipped so pills can extend right)
@@ -1361,7 +1505,7 @@ pub fn render_board_stage(
             painter.rect_stroke(
                 rect,
                 CornerRadius::same(2),
-                Stroke::new(1.0, BORDER),
+                Stroke::new(1.0, pal.hairline),
                 StrokeKind::Inside,
             );
         });
@@ -1439,10 +1583,10 @@ pub fn render_board_stage(
                     if props.show_autoplay {
                         let btn = if props.is_playing {
                             egui::Button::new(
-                                egui::RichText::new("Pause").color(TEXT_PRIMARY).strong(),
+                                egui::RichText::new("Pause").color(pal.text_primary).strong(),
                             )
-                            .fill(Color32::from_rgba_unmultiplied(0xE2, 0x21, 0x1C, 68))
-                            .stroke(Stroke::new(1.0, ACCENT_RED))
+                            .fill(pal.accent_soft)
+                            .stroke(Stroke::NONE)
                             .min_size(Vec2::new(64.0, 26.0))
                         } else {
                             egui::Button::new("Play").min_size(Vec2::new(64.0, 26.0))
@@ -1771,5 +1915,42 @@ mod tests {
         assert_eq!(orient, Color::White);
         orient = board_orientation_for_game("TomerKoron", "PALACI0S", &["palaci0s"]);
         assert_eq!(orient, Color::Black);
+    }
+
+    #[test]
+    fn eval_bar_target_pct_bounds_and_equality_midpoint() {
+        assert!((eval_bar_target_pct(Some(0), None) - 0.5).abs() < 0.005);
+        assert!(eval_bar_target_pct(Some(300), None) > 0.7);
+        assert!(eval_bar_target_pct(Some(-300), None) < 0.3);
+        assert_eq!(eval_bar_target_pct(None, Some(1)), 0.97);
+        assert_eq!(eval_bar_target_pct(None, Some(-1)), 0.03);
+        assert_eq!(eval_bar_target_pct(Some(99999), None), 0.97);
+        assert_eq!(eval_bar_target_pct(Some(-99999), None), 0.03);
+    }
+
+    #[test]
+    fn knight_arrow_geometry_curves_away_from_straight_chord() {
+        assert!(is_knight_delta(Square::G1, Square::F3));
+        assert!(is_knight_delta(Square::E4, Square::G5));
+        assert!(!is_knight_delta(Square::E2, Square::E4));
+        assert!(!is_knight_delta(Square::C1, Square::F4));
+
+        // vertical-long knight hop (g1 -> f3): bends through (from.x, to.y)
+        let from = Pos2::new(60.0, 200.0);
+        let to = Pos2::new(20.0, 120.0);
+        let pts = knight_arrow_points(from, to, 16);
+        assert_eq!(pts.len(), 17);
+        assert!((pts[0] - from).length() < 0.001);
+        assert!((pts[16] - to).length() < 0.001);
+        let mid_chord = Pos2::new((from.x + to.x) * 0.5, (from.y + to.y) * 0.5);
+        let dist_from_chord = (pts[8] - mid_chord).length();
+        assert!(dist_from_chord > 10.0, "expected visible curve bend, got {}", dist_from_chord);
+
+        // horizontal-long hop (e4 -> g5): bends through (to.x, from.y)
+        let from_h = Pos2::new(100.0, 100.0);
+        let to_h = Pos2::new(180.0, 60.0);
+        let pts_h = knight_arrow_points(from_h, to_h, 16);
+        assert!(pts_h[8].x > (from_h.x + to_h.x) * 0.5);
+        assert!(pts_h[8].y > (from_h.y + to_h.y) * 0.5);
     }
 }

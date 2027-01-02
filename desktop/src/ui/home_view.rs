@@ -209,16 +209,8 @@ pub fn render_home_view(
     let cursor_on = ((now_secs * 1.85) as u64) % 2 == 0;
     ctx.request_repaint_after(Duration::from_millis(280));
 
-    let canvas_bg = if p.is_light {
-        p.bg_base
-    } else {
-        Color32::from_rgb(0x05, 0x06, 0x08)
-    };
-    let grid_line = if p.is_light {
-        p.border
-    } else {
-        Color32::from_rgb(0x23, 0x26, 0x2D)
-    };
+    let canvas_bg = p.bg_base;
+    let grid_line = p.hairline;
 
     egui::Frame::new()
         .fill(canvas_bg)
@@ -230,13 +222,21 @@ pub fn render_home_view(
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     let avail_w = ui.available_width();
-                    let pad_x = (avail_w * 0.032).clamp(20.0, 48.0);
-                    let content_w = (avail_w - pad_x * 2.0).max(760.0);
-                    let card_h = (viewport_h * 0.46).clamp(390.0, 460.0);
-                    let hero_size = (content_w * 0.038).clamp(34.0, 50.0);
-                    // Push the 3 cards down gracefully to eliminate dead space at bottom of viewport
+                    let pad_x = (avail_w * 0.032).clamp(16.0, 48.0);
+                    let content_w = (avail_w - pad_x * 2.0).max(280.0);
+                    let stacked = avail_w <= 840.0;
+                    let card_h = if stacked {
+                        296.0
+                    } else {
+                        (viewport_h * 0.46).clamp(390.0, 460.0)
+                    };
+                    let hero_size = (content_w * 0.038).clamp(28.0, 50.0);
                     let approx_hero_h = 24.0 + 18.0 + (hero_size * 1.14 * 3.0) + 28.0;
-                    let mid_gap = (viewport_h - approx_hero_h - card_h - 62.0).clamp(36.0, 170.0);
+                    let mid_gap = if stacked {
+                        28.0
+                    } else {
+                        (viewport_h - approx_hero_h - card_h - 62.0).clamp(36.0, 170.0)
+                    };
 
                     egui::Frame::new()
                         .inner_margin(egui::Margin {
@@ -275,7 +275,7 @@ pub fn render_home_view(
 
                             // Editorial 3-line hero statement with blinking vertical pipe cursor
                             let mut job = egui::text::LayoutJob::default();
-                            job.wrap.max_width = (content_w * 0.62).max(480.0);
+                            job.wrap.max_width = content_w.min((content_w * 0.62).max(480.0));
                             job.append(
                                 "If one move can change\neverything, imagine what a\nbillion moves can do.",
                                 0.0,
@@ -326,6 +326,7 @@ pub fn render_home_view(
                                 ui,
                                 content_w,
                                 card_h,
+                                stacked,
                                 p,
                                 grid_line,
                                 st,
@@ -344,35 +345,40 @@ fn render_showcase_triptych(
     ui: &mut Ui,
     total_w: f32,
     card_h: f32,
+    stacked: bool,
     p: Palette,
     grid_line: Color32,
     st: &HomeViewState,
     props: &HomeViewProps<'_>,
     actions: &mut HomeViewActions,
 ) {
-    let col_w = (total_w / 3.0).floor();
-    let (outer_rect, _) = ui.allocate_exact_size(vec2(total_w, card_h), Sense::hover());
+    let total_h = if stacked { card_h * 3.0 } else { card_h };
+    let (outer_rect, _) = ui.allocate_exact_size(vec2(total_w, total_h), Sense::hover());
 
-    // Outer architectural frame + two vertical hairline dividers
-    let tile_bg = if p.is_light {
-        p.bg_surface
-    } else {
-        Color32::from_rgb(0x07, 0x08, 0x0B)
-    };
+    // unified studio surface fill (option a dark / ivory light)
     ui.painter()
-        .rect_filled(outer_rect, CornerRadius::ZERO, tile_bg);
+        .rect_filled(outer_rect, CornerRadius::ZERO, p.bg_surface);
 
-    let col_rects = [
-        Rect::from_min_size(outer_rect.min, vec2(col_w, card_h)),
-        Rect::from_min_size(
-            pos2(outer_rect.left() + col_w, outer_rect.top()),
-            vec2(col_w, card_h),
-        ),
-        Rect::from_min_max(
-            pos2(outer_rect.left() + col_w * 2.0, outer_rect.top()),
-            outer_rect.max,
-        ),
-    ];
+    let col_w = (total_w / 3.0).floor();
+    let col_rects = if stacked {
+        [
+            Rect::from_min_size(outer_rect.min, vec2(total_w, card_h)),
+            Rect::from_min_size(pos2(outer_rect.left(), outer_rect.top() + card_h), vec2(total_w, card_h)),
+            Rect::from_min_max(pos2(outer_rect.left(), outer_rect.top() + card_h * 2.0), outer_rect.max),
+        ]
+    } else {
+        [
+            Rect::from_min_size(outer_rect.min, vec2(col_w, card_h)),
+            Rect::from_min_size(
+                pos2(outer_rect.left() + col_w, outer_rect.top()),
+                vec2(col_w, card_h),
+            ),
+            Rect::from_min_max(
+                pos2(outer_rect.left() + col_w * 2.0, outer_rect.top()),
+                outer_rect.max,
+            ),
+        ]
+    };
 
     // Column #01: Practice Your Openings
     let c1_resp = render_triptych_column(
@@ -475,11 +481,20 @@ fn render_showcase_triptych(
         Stroke::new(1.0, grid_line),
         StrokeKind::Inside,
     );
-    for x in [outer_rect.left() + col_w, outer_rect.left() + col_w * 2.0] {
-        painter.line_segment(
-            [pos2(x, outer_rect.top()), pos2(x, outer_rect.bottom())],
-            Stroke::new(1.0, grid_line),
-        );
+    if stacked {
+        for y in [outer_rect.top() + card_h, outer_rect.top() + card_h * 2.0] {
+            painter.line_segment(
+                [pos2(outer_rect.left(), y), pos2(outer_rect.right(), y)],
+                Stroke::new(1.0, grid_line),
+            );
+        }
+    } else {
+        for x in [outer_rect.left() + col_w, outer_rect.left() + col_w * 2.0] {
+            painter.line_segment(
+                [pos2(x, outer_rect.top()), pos2(x, outer_rect.bottom())],
+                Stroke::new(1.0, grid_line),
+            );
+        }
     }
 }
 
@@ -837,8 +852,8 @@ fn paint_blunder_monte_carlo_preview(ui: &mut Ui, rect: Rect, p: Palette, st: &H
         let slope = next_f() * 0.44;
         let freq1 = 2.2 + next_f().abs() * 3.8;
         let freq2 = 5.0 + next_f().abs() * 4.5;
-        let ph1 = next_f() * 6.28;
-        let ph2 = next_f() * 6.28;
+        let ph1 = next_f() * std::f32::consts::TAU;
+        let ph2 = next_f() * std::f32::consts::TAU;
         let amp = 0.05 + next_f().abs() * 0.09;
 
         let pts: Vec<Pos2> = (0..=steps)

@@ -17,10 +17,7 @@ use crate::db::store::Store;
 use crate::ui::academy::{arrow_color_for, feedback_banner, AcademyHotkey, AcademyUiActions};
 use crate::ui::board::{render_board_stage, BoardArrow, BoardInteraction, BoardProps, PlayerStrip};
 use crate::ui::pieces::PieceTextures;
-use crate::ui::theme::{
-    ACCENT_RED, AMBER, BG_BASE, BG_ELEVATED, BG_SURFACE, GREEN, INFO_BLUE, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY,
-};
+use crate::ui::theme::palette;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TacticsSubMode {
@@ -266,6 +263,7 @@ pub fn render_tactics_tab(
         }
     }
 
+    let p = palette(ui.ctx());
     egui::Panel::left("academy_tactics_sidebar")
         .resizable(true)
         .default_size(270.0)
@@ -273,14 +271,14 @@ pub fn render_tactics_tab(
         .max_size(350.0)
         .frame(
             egui::Frame::new()
-                .fill(BG_SURFACE)
+                .fill(p.bg_surface)
                 .stroke(Stroke::NONE)
                 .inner_margin(egui::Margin::same(10)),
         )
         .show(ui, |ui| {
             ui.label(
                 egui::RichText::new("TACTICS & CALCULATION")
-                    .color(TEXT_MUTED)
+                    .color(p.text_muted)
                     .size(10.5)
                     .strong(),
             );
@@ -319,13 +317,13 @@ pub fn render_tactics_tab(
                 0.0
             };
             egui::Frame::new()
-                .fill(BG_ELEVATED)
+                .fill(p.bg_nested)
                 .corner_radius(CornerRadius::same(6))
                 .inner_margin(egui::Margin::same(8))
                 .show(ui, |ui| {
                     ui.label(
                         egui::RichText::new(format!("Rating: {}", st.rating))
-                            .color(INFO_BLUE)
+                            .color(p.info_blue)
                             .size(15.0)
                             .strong()
                             .monospace(),
@@ -337,14 +335,14 @@ pub fn render_tactics_tab(
                             tactics_puzzles().len(),
                             acc
                         ))
-                        .color(TEXT_SECONDARY)
+                        .color(p.text_secondary)
                         .size(11.0),
                     );
                 });
 
             if st.sub_mode == TacticsSubMode::Timed {
                 ui.add_space(8.0);
-                ui.label(egui::RichText::new("Preset").color(TEXT_MUTED).size(10.5).strong());
+                ui.label(egui::RichText::new("Preset").color(p.text_muted).size(10.5).strong());
                 ui.horizontal_wrapped(|ui| {
                     ui.selectable_value(&mut st.timed_preset, TimedPreset::Min3, "3 min");
                     ui.selectable_value(&mut st.timed_preset, TimedPreset::Min5, "5 min");
@@ -366,14 +364,14 @@ pub fn render_tactics_tab(
                 }
 
                 ui.add_space(10.0);
-                ui.label(egui::RichText::new("RECENT RUNS").color(TEXT_MUTED).size(10.5).strong());
+                ui.label(egui::RichText::new("RECENT RUNS").color(p.text_muted).size(10.5).strong());
                 egui::ScrollArea::vertical()
                     .id_salt("timed_runs_list")
                     .show(ui, |ui| {
                         if st.recent_runs.is_empty() {
                             ui.label(
                                 egui::RichText::new("No timed runs yet.")
-                                    .color(TEXT_MUTED)
+                                    .color(p.text_muted)
                                     .size(11.0),
                             );
                         }
@@ -388,7 +386,7 @@ pub fn render_tactics_tab(
                                     run.rating_after
                                 ))
                                 .monospace()
-                                .color(TEXT_SECONDARY)
+                                .color(p.text_secondary)
                                 .size(10.5),
                             );
                         }
@@ -407,7 +405,7 @@ pub fn render_tactics_tab(
         .max_size(540.0)
         .frame(
             egui::Frame::new()
-                .fill(BG_SURFACE)
+                .fill(p.bg_surface)
                 .stroke(Stroke::NONE)
                 .inner_margin(egui::Margin::same(12)),
         )
@@ -418,18 +416,15 @@ pub fn render_tactics_tab(
                     let mm = rem / 60;
                     let ss = rem % 60;
                     egui::Frame::new()
-                        .fill(BG_ELEVATED)
-                        .stroke(Stroke::new(
-                            1.0,
-                            if td.strikes >= 2 { ACCENT_RED } else { INFO_BLUE },
-                        ))
+                        .fill(if td.strikes >= 2 { p.accent_soft } else { p.bg_nested })
+                        .stroke(Stroke::NONE)
                         .corner_radius(CornerRadius::same(6))
                         .inner_margin(egui::Margin::same(8))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.label(
                                     egui::RichText::new(format!("{:02}:{:02}", mm, ss))
-                                        .color(if rem <= 20 { ACCENT_RED } else { TEXT_PRIMARY })
+                                        .color(if rem <= 20 { p.accent } else { p.text_primary })
                                         .size(16.0)
                                         .strong()
                                         .monospace(),
@@ -439,7 +434,7 @@ pub fn render_tactics_tab(
                                         "Solved: {}  |  Streak: {}  |  Strikes: {}/{}",
                                         td.solved, td.streak, td.strikes, td.max_strikes
                                     ))
-                                    .color(TEXT_SECONDARY)
+                                    .color(p.text_secondary)
                                     .size(11.5),
                                 );
                             });
@@ -450,7 +445,7 @@ pub fn render_tactics_tab(
                                         td.best_streak,
                                         td.puzzles_per_min()
                                     ))
-                                    .color(AMBER)
+                                    .color(p.amber)
                                     .strong()
                                     .size(12.0),
                                 );
@@ -462,13 +457,13 @@ pub fn render_tactics_tab(
 
             ui.label(
                 egui::RichText::new(format!("{}  |  Rated {}", puzzle.motif.label(), puzzle.rating))
-                    .color(INFO_BLUE)
+                    .color(p.info_blue)
                     .size(11.0)
                     .strong(),
             );
             ui.label(
                 egui::RichText::new(&puzzle.title)
-                    .color(TEXT_PRIMARY)
+                    .color(p.text_primary)
                     .size(16.0)
                     .strong(),
             );
@@ -486,7 +481,7 @@ pub fn render_tactics_tab(
                 if st.show_solution_text || sess.solved {
                     ui.label(
                         egui::RichText::new(&puzzle.explanation)
-                            .color(GREEN)
+                            .color(p.green)
                             .size(12.0),
                     );
                     ui.add_space(6.0);
@@ -540,7 +535,7 @@ pub fn render_tactics_tab(
         });
 
     egui::CentralPanel::default()
-        .frame(egui::Frame::new().fill(BG_BASE).inner_margin(egui::Margin::same(14)))
+        .frame(egui::Frame::new().fill(p.bg_base).inner_margin(egui::Margin::same(14)))
         .show(ui, |ui| {
             let timed_blocked = st.sub_mode == TacticsSubMode::Timed
                 && !st.timed.as_ref().map(|t| t.active).unwrap_or(false);
@@ -555,11 +550,7 @@ pub fn render_tactics_tab(
                 let arrows: Vec<BoardArrow> = sess
                     .arrows
                     .iter()
-                    .map(|a| BoardArrow {
-                        from: a.from,
-                        to: a.to,
-                        color: arrow_color_for(&a.style),
-                    })
+                    .map(|a| BoardArrow::new(a.from, a.to, arrow_color_for(&a.style)))
                     .collect();
                 let highlights: Vec<(shakmaty::Square, egui::Color32)> = sess
                     .highlights

@@ -20,8 +20,8 @@ use crate::ui::board::{
 use crate::ui::charts::render_woodpecker_chart;
 use crate::ui::pieces::PieceTextures;
 use crate::ui::theme::{
-    badge_chip, format_duration_ms, grade_meta, primary_button, subtle_card_frame, ACCENT_RED,
-    GREEN, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    badge_chip, format_duration_ms, grade_meta, palette, primary_button, studio_card_elevated,
+    studio_empty_state, studio_underline_tabs,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -534,36 +534,25 @@ pub fn render_drills_view(
     }
 
     let mut actions = DrillsActions::default();
+    let p = palette(ui.ctx());
 
     egui::Panel::top("drills_subnav")
         .exact_size(40.0)
         .frame(
             egui::Frame::new()
-                .fill(crate::ui::theme::BG_SURFACE)
-                .stroke(egui::Stroke::new(1.0, crate::ui::theme::BORDER_SUBTLE))
-                .inner_margin(egui::Margin::symmetric(12, 6)),
+                .fill(p.bg_surface)
+                .stroke(egui::Stroke::NONE)
+                .inner_margin(egui::Margin::symmetric(14, 8)),
         )
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                if ui
-                    .selectable_label(st.sub_tab == DrillsSubTab::Srs, "Blunder Drills (SRS)")
-                    .clicked()
-                {
-                    st.sub_tab = DrillsSubTab::Srs;
-                }
-                if ui
-                    .selectable_label(st.sub_tab == DrillsSubTab::Woodpecker, "Woodpecker Cycles")
-                    .clicked()
-                {
-                    st.sub_tab = DrillsSubTab::Woodpecker;
-                }
-                if ui
-                    .selectable_label(st.sub_tab == DrillsSubTab::Sparring, "Conversion Sparring")
-                    .clicked()
-                {
-                    st.sub_tab = DrillsSubTab::Sparring;
-                }
-            });
+            let tabs = [
+                (DrillsSubTab::Srs, "Blunder Drills (SRS)".to_string()),
+                (DrillsSubTab::Woodpecker, "Woodpecker Cycles".to_string()),
+                (DrillsSubTab::Sparring, "Conversion Sparring".to_string()),
+            ];
+            if let Some(next_tab) = studio_underline_tabs(ui, "drills_subnav_tabs", &tabs, st.sub_tab, p) {
+                st.sub_tab = next_tab;
+            }
         });
 
     if st.sub_tab == DrillsSubTab::Sparring {
@@ -586,6 +575,7 @@ fn render_sparring(
     st: &mut DrillsViewState,
     actions: &mut DrillsActions,
 ) {
+    let p = palette(ui.ctx());
     let last_mv = st.spar_history.last().and_then(|m| split_uci(&m.uci));
     let opp_name = if st.spar_use_custom {
         "Custom UCI"
@@ -610,17 +600,17 @@ fn render_sparring(
         .max_size(960.0)
         .frame(
             egui::Frame::new()
-                .fill(crate::ui::theme::BG_SURFACE)
-                .stroke(egui::Stroke::new(1.0, crate::ui::theme::BORDER))
+                .fill(p.bg_surface)
+                .stroke(egui::Stroke::NONE)
                 .inner_margin(egui::Margin::same(12)),
         )
         .show(ui, |ui| {
             egui::ScrollArea::vertical().id_salt("spar_scroll").show(ui, |ui| {
-                subtle_card_frame().show(ui, |ui| {
+                studio_card_elevated(p).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.label(RichText::new("OPPONENT STRENGTH").color(TEXT_MUTED).size(10.5).strong());
+                    ui.label(RichText::new("OPPONENT STRENGTH").color(p.text_muted).size(10.5).strong());
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Side:").color(TEXT_SECONDARY));
+                        ui.label(RichText::new("Side:").color(p.text_secondary));
                         let prev_col = st.spar_color;
                         ui.selectable_value(&mut st.spar_color, Color::White, "White");
                         ui.selectable_value(&mut st.spar_color, Color::Black, "Black");
@@ -648,7 +638,7 @@ fn render_sparring(
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new("Elo Strength")
-                                    .color(TEXT_PRIMARY)
+                                    .color(p.text_primary)
                                     .strong()
                                     .size(12.0),
                             );
@@ -662,7 +652,7 @@ fn render_sparring(
                             ui.label(
                                 RichText::new(badge)
                                     .monospace()
-                                    .color(crate::ui::theme::INFO_BLUE)
+                                    .color(p.info_blue)
                                     .size(11.5),
                             );
                         });
@@ -679,7 +669,7 @@ fn render_sparring(
                     if settings.sparring_engine_cmd.is_some() {
                         ui.checkbox(&mut st.spar_use_custom, "Use custom UCI engine (Maia/lc0)");
                     }
-                    ui.label(RichText::new(&st.spar_status).color(TEXT_PRIMARY).size(12.0));
+                    ui.label(RichText::new(&st.spar_status).color(p.text_primary).size(12.0));
                     ui.horizontal_wrapped(|ui| {
                         if ui
                             .add_enabled(!st.spar_history.is_empty() && !st.spar_thinking, egui::Button::new("Undo"))
@@ -727,9 +717,9 @@ fn render_sparring(
 
                 if !blown_wins.is_empty() {
                     ui.add_space(6.0);
-                    subtle_card_frame().show(ui, |ui| {
+                    studio_card_elevated(p).show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
-                        ui.label(RichText::new("LOAD FROM BLOWN WINS").color(TEXT_MUTED).size(10.5).strong());
+                        ui.label(RichText::new("LOAD FROM BLOWN WINS").color(p.text_muted).size(10.5).strong());
                         for bw in blown_wins.iter().take(5) {
                             let lbl = format!(
                                 "vs {} ({})  |  {}",
@@ -758,9 +748,9 @@ fn render_sparring(
                 }
 
                 ui.add_space(6.0);
-                subtle_card_frame().show(ui, |ui| {
+                studio_card_elevated(p).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.label(RichText::new("CUSTOM FEN").color(TEXT_MUTED).size(10.5).strong());
+                    ui.label(RichText::new("CUSTOM FEN").color(p.text_muted).size(10.5).strong());
                     ui.horizontal(|ui| {
                         ui.add(
                             egui::TextEdit::singleline(&mut st.custom_fen_input)
@@ -786,11 +776,11 @@ fn render_sparring(
                 });
 
                 ui.add_space(6.0);
-                subtle_card_frame().show(ui, |ui| {
+                studio_card_elevated(p).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.label(RichText::new("SPARRING MOVES").color(TEXT_MUTED).size(10.5).strong());
+                    ui.label(RichText::new("SPARRING MOVES").color(p.text_muted).size(10.5).strong());
                     if st.spar_history.is_empty() {
-                        ui.label(RichText::new("Make a move on the board to begin.").color(TEXT_MUTED));
+                        ui.label(RichText::new("Make a move on the board to begin.").color(p.text_muted));
                     } else {
                         let line = st
                             .spar_history
@@ -799,7 +789,7 @@ fn render_sparring(
                             .map(|(i, m)| format!("{}. {}", i + 1, m.san))
                             .collect::<Vec<_>>()
                             .join("  ");
-                        ui.label(RichText::new(line).monospace().color(TEXT_SECONDARY));
+                        ui.label(RichText::new(line).monospace().color(p.text_secondary));
                     }
                 });
             });
@@ -808,7 +798,7 @@ fn render_sparring(
     egui::CentralPanel::default()
         .frame(
             egui::Frame::new()
-                .fill(crate::ui::theme::BG_BASE)
+                .fill(p.bg_base)
                 .inner_margin(egui::Margin::same(10)),
         )
         .show(ui, |ui| {
@@ -972,6 +962,7 @@ fn render_puzzle_workspace(
         .unwrap_or("Black")
         .to_string();
 
+    let p = palette(ui.ctx());
     let avail = ui.available_size();
     let target_board_w = (avail.y - 104.0).clamp(340.0, 1200.0) + 64.0;
     let right_default = (avail.x - target_board_w).clamp(380.0, 860.0);
@@ -983,8 +974,8 @@ fn render_puzzle_workspace(
         .max_size(960.0)
         .frame(
             egui::Frame::new()
-                .fill(crate::ui::theme::BG_SURFACE)
-                .stroke(egui::Stroke::new(1.0, crate::ui::theme::BORDER))
+                .fill(p.bg_surface)
+                .stroke(egui::Stroke::NONE)
                 .inner_margin(egui::Margin::same(12)),
         )
         .show(ui, |ui| {
@@ -992,10 +983,10 @@ fn render_puzzle_workspace(
                 .id_salt("drill_panel_scroll")
                 .show(ui, |ui| {
                     if st.sub_tab == DrillsSubTab::Srs {
-                        subtle_card_frame().show(ui, |ui| {
+                        studio_card_elevated(p).show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("BLUNDER PUZZLE QUEUE").color(TEXT_MUTED).size(10.5).strong());
+                                ui.label(RichText::new("BLUNDER PUZZLE QUEUE").color(p.text_muted).size(10.5).strong());
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     if ui.button("Extract Drills").clicked() {
                                         if let Ok((scanned, bundles)) =
@@ -1057,7 +1048,7 @@ fn render_puzzle_workspace(
 
                         ui.add_space(6.0);
                         if let Some(ref d) = active_drill {
-                            subtle_card_frame().show(ui, |ui| {
+                            studio_card_elevated(p).show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
                                 ui.horizontal(|ui| {
                                     ui.label(
@@ -1067,7 +1058,7 @@ fn render_puzzle_workspace(
                                             st.drills.len()
                                         ))
                                         .monospace()
-                                        .color(TEXT_SECONDARY),
+                                        .color(p.text_secondary),
                                     );
                                     if let Some(ref cls) = d.classification {
                                         let meta = grade_meta(cls);
@@ -1081,9 +1072,9 @@ fn render_puzzle_workspace(
                                 });
                                 if let Some((kind, ref text)) = st.drill_banner {
                                     let col = match kind {
-                                        1 => GREEN,
-                                        -1 => ACCENT_RED,
-                                        _ => TEXT_PRIMARY,
+                                        1 => p.green,
+                                        -1 => p.accent,
+                                        _ => p.text_primary,
                                     };
                                     ui.label(RichText::new(text).color(col));
                                 }
@@ -1095,7 +1086,7 @@ fn render_puzzle_workspace(
                                         d.pv_gap_win.unwrap_or(0.0)
                                     ))
                                     .monospace()
-                                    .color(TEXT_MUTED)
+                                    .color(p.text_muted)
                                     .size(11.0),
                                 );
                                 ui.horizontal_wrapped(|ui| {
@@ -1139,20 +1130,44 @@ fn render_puzzle_workspace(
                                     }
                                 });
                             });
-                        } else {
-                            subtle_card_frame().show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
-                                ui.label(
-                                    RichText::new("No drills in queue. Review games (or click Extract Drills) to generate MultiPV-2 verified puzzles.")
-                                        .color(TEXT_MUTED),
-                                );
-                            });
+                        } else if studio_empty_state(
+                            ui,
+                            "drills_empty_srs",
+                            "No drills in queue",
+                            "Review games or scan your existing reviews to build MultiPV-verified blunder puzzles.",
+                            Some("Extract Drills"),
+                            p,
+                        ) {
+                            if let Ok((scanned, bundles)) =
+                                store.get_reviewed_games_and_moves(None, None, None)
+                            {
+                                let mut added = 0usize;
+                                for b in &bundles {
+                                    for c in extract_drills_from_review(&b.game, &b.review, None, 8.0) {
+                                        if let Ok((_, created)) = store.upsert_drill(&c) {
+                                            if created {
+                                                added += 1;
+                                            }
+                                        }
+                                    }
+                                }
+                                st.reload_drills(store);
+                                st.drill_banner = Some((
+                                    1,
+                                    format!(
+                                        "Scanned {} game(s). Added {} new drill(s) ({} total).",
+                                        scanned,
+                                        added,
+                                        st.drills.len()
+                                    ),
+                                ));
+                            }
                         }
                     } else {
                         // Woodpecker Cycles
-                        subtle_card_frame().show(ui, |ui| {
+                        studio_card_elevated(p).show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
-                            ui.label(RichText::new("NEW WOODPECKER SET").color(TEXT_MUTED).size(10.5).strong());
+                            ui.label(RichText::new("NEW WOODPECKER SET").color(p.text_muted).size(10.5).strong());
                             ui.add(
                                 egui::TextEdit::singleline(&mut st.new_set_name)
                                     .hint_text("Set name")
@@ -1236,7 +1251,7 @@ fn render_puzzle_workspace(
                         if let (Some(ref cyc), Some(ref _d)) = (st.active_cycle.clone(), active_drill.clone()) {
                             if cyc.status == "active" {
                                 ui.add_space(6.0);
-                                subtle_card_frame().show(ui, |ui| {
+                                studio_card_elevated(p).show(ui, |ui| {
                                     ui.set_min_width(ui.available_width());
                                     ui.label(
                                         RichText::new(format!("{} - Cycle {}", cyc.name, cyc.cycle_number))
@@ -1251,14 +1266,14 @@ fn render_puzzle_workspace(
                                             cyc.failed_count
                                         ))
                                         .monospace()
-                                        .color(TEXT_SECONDARY)
+                                        .color(p.text_secondary)
                                         .size(11.5),
                                     );
                                     if let Some((kind, ref text)) = st.drill_banner {
                                         let col = match kind {
-                                            1 => GREEN,
-                                            -1 => ACCENT_RED,
-                                            _ => TEXT_PRIMARY,
+                                            1 => p.green,
+                                            -1 => p.accent,
+                                            _ => p.text_primary,
                                         };
                                         ui.label(RichText::new(text).color(col));
                                     }
@@ -1282,9 +1297,9 @@ fn render_puzzle_workspace(
 
                         if !st.groups.is_empty() {
                             ui.add_space(6.0);
-                            subtle_card_frame().show(ui, |ui| {
+                            studio_card_elevated(p).show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
-                                ui.label(RichText::new("CYCLE PROGRESSION").color(TEXT_MUTED).size(10.5).strong());
+                                ui.label(RichText::new("CYCLE PROGRESSION").color(p.text_muted).size(10.5).strong());
                                 for g in &st.groups {
                                     ui.label(RichText::new(&g.name).strong());
                                     render_woodpecker_chart(ui, g);
@@ -1293,7 +1308,7 @@ fn render_puzzle_workspace(
                                         .spacing([12.0, 2.0])
                                         .show(ui, |ui| {
                                             for h in ["Cycle", "Acc", "Time", "Sec/P", "Speedup"] {
-                                                ui.label(RichText::new(h).color(TEXT_MUTED).size(10.5));
+                                                ui.label(RichText::new(h).color(p.text_muted).size(10.5));
                                             }
                                             ui.end_row();
                                             for r in &g.cycles {
@@ -1309,7 +1324,7 @@ fn render_puzzle_workspace(
                                                 ui.label(
                                                     RichText::new(sp)
                                                         .monospace()
-                                                        .color(if r.speedup_pct > 0.0 { GREEN } else { TEXT_MUTED }),
+                                                        .color(if r.speedup_pct > 0.0 { p.green } else { p.text_muted }),
                                                 );
                                                 ui.end_row();
                                             }
@@ -1319,11 +1334,11 @@ fn render_puzzle_workspace(
                         }
 
                         ui.add_space(6.0);
-                        subtle_card_frame().show(ui, |ui| {
+                        studio_card_elevated(p).show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
-                            ui.label(RichText::new("MANAGE CYCLES").color(TEXT_MUTED).size(10.5).strong());
+                            ui.label(RichText::new("MANAGE CYCLES").color(p.text_muted).size(10.5).strong());
                             if st.cycles.is_empty() {
-                                ui.label(RichText::new("Create a set to train repeat-cycle pattern speed.").color(TEXT_MUTED));
+                                ui.label(RichText::new("Create a set to train repeat-cycle pattern speed.").color(p.text_muted));
                             } else {
                                 for c in st.cycles.clone() {
                                     ui.horizontal_wrapped(|ui| {
@@ -1367,7 +1382,7 @@ fn render_puzzle_workspace(
     egui::CentralPanel::default()
         .frame(
             egui::Frame::new()
-                .fill(crate::ui::theme::BG_BASE)
+                .fill(p.bg_base)
                 .inner_margin(egui::Margin::same(10)),
         )
         .show(ui, |ui| {

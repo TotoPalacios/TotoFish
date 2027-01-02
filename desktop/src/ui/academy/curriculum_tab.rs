@@ -16,10 +16,7 @@ use crate::ui::academy::{
 };
 use crate::ui::board::{render_board_stage, BoardArrow, BoardInteraction, BoardProps, PlayerStrip};
 use crate::ui::pieces::PieceTextures;
-use crate::ui::theme::{
-    ACCENT_RED, BG_BASE, BG_ELEVATED, BG_SURFACE, GREEN, INFO_BLUE, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY,
-};
+use crate::ui::theme::palette;
 
 pub struct CurriculumTabState {
     pub progress: HashMap<String, LessonProgress>,
@@ -165,6 +162,7 @@ pub fn render_curriculum_tab(
 ) -> bool {
     let lessons = curriculum_lessons();
     let mut dirty = false;
+    let p = palette(ui.ctx());
 
     egui::Panel::left("academy_curriculum_sidebar")
         .resizable(true)
@@ -173,14 +171,14 @@ pub fn render_curriculum_tab(
         .max_size(360.0)
         .frame(
             egui::Frame::new()
-                .fill(BG_SURFACE)
+                .fill(p.bg_surface)
                 .stroke(Stroke::NONE)
                 .inner_margin(egui::Margin::same(10)),
         )
         .show(ui, |ui| {
             ui.label(
                 egui::RichText::new("STRUCTURED CURRICULUM")
-                    .color(TEXT_MUTED)
+                    .color(p.text_muted)
                     .size(10.5)
                     .strong(),
             );
@@ -199,12 +197,12 @@ pub fn render_curriculum_tab(
                         let tier_done = tier_items
                             .iter()
                             .filter(|(_, l)| {
-                                st.progress.get(&l.id).map(|p| p.completed).unwrap_or(false)
+                                st.progress.get(&l.id).map(|pr| pr.completed).unwrap_or(false)
                             })
                             .count();
                         ui.label(
                             egui::RichText::new(tier.short_label())
-                                .color(TEXT_SECONDARY)
+                                .color(p.text_secondary)
                                 .size(11.5)
                                 .strong(),
                         );
@@ -220,19 +218,15 @@ pub fn render_curriculum_tab(
                             let done = st
                                 .progress
                                 .get(&lesson.id)
-                                .map(|p| p.completed)
+                                .map(|pr| pr.completed)
                                 .unwrap_or(false);
                             egui::Frame::new()
                                 .fill(if active {
-                                    BG_ELEVATED
+                                    p.bg_nested
                                 } else {
                                     egui::Color32::TRANSPARENT
                                 })
-                                .stroke(if active {
-                                    Stroke::new(1.0, ACCENT_RED)
-                                } else {
-                                    Stroke::NONE
-                                })
+                                .stroke(Stroke::NONE)
                                 .corner_radius(CornerRadius::same(6))
                                 .inner_margin(egui::Margin::symmetric(8, 6))
                                 .show(ui, |ui| {
@@ -242,7 +236,13 @@ pub fn render_curriculum_tab(
                                         .add(
                                             egui::Button::new(
                                                 egui::RichText::new(title)
-                                                    .color(if done { GREEN } else { TEXT_PRIMARY })
+                                                    .color(if active {
+                                                        p.accent
+                                                    } else if done {
+                                                        p.green
+                                                    } else {
+                                                        p.text_primary
+                                                    })
                                                     .size(11.5)
                                                     .strong(),
                                             )
@@ -254,7 +254,7 @@ pub fn render_curriculum_tab(
                                     }
                                     ui.label(
                                         egui::RichText::new(&lesson.subtitle)
-                                            .color(TEXT_MUTED)
+                                            .color(p.text_muted)
                                             .size(10.5),
                                     );
                                 });
@@ -283,7 +283,7 @@ pub fn render_curriculum_tab(
         .max_size(560.0)
         .frame(
             egui::Frame::new()
-                .fill(BG_SURFACE)
+                .fill(p.bg_surface)
                 .stroke(Stroke::NONE)
                 .inner_margin(egui::Margin::same(12)),
         )
@@ -293,39 +293,39 @@ pub fn render_curriculum_tab(
                 .show(ui, |ui| {
                     ui.label(
                         egui::RichText::new(lesson.tier.label())
-                            .color(INFO_BLUE)
+                            .color(p.info_blue)
                             .size(11.0)
                             .strong(),
                     );
                     ui.label(
                         egui::RichText::new(&lesson.title)
-                            .color(TEXT_PRIMARY)
+                            .color(p.text_primary)
                             .size(16.0)
                             .strong(),
                     );
                     ui.label(
                         egui::RichText::new(&lesson.subtitle)
-                            .color(TEXT_SECONDARY)
+                            .color(p.text_secondary)
                             .size(12.0),
                     );
                     ui.add_space(8.0);
 
                     egui::Frame::new()
-                        .fill(BG_ELEVATED)
+                        .fill(p.bg_nested)
                         .stroke(Stroke::NONE)
                         .corner_radius(CornerRadius::same(8))
                         .inner_margin(egui::Margin::same(10))
                         .show(ui, |ui| {
                             ui.label(
                                 egui::RichText::new(&lesson.theory_summary)
-                                    .color(TEXT_PRIMARY)
+                                    .color(p.text_primary)
                                     .size(12.0),
                             );
                             ui.add_space(6.0);
                             for t in &lesson.takeaways {
                                 ui.label(
                                     egui::RichText::new(format!("- {}", t))
-                                        .color(TEXT_SECONDARY)
+                                        .color(p.text_secondary)
                                         .size(11.5),
                                 );
                             }
@@ -359,13 +359,13 @@ pub fn render_curriculum_tab(
                     ui.separator();
                     ui.label(
                         egui::RichText::new(&step.title)
-                            .color(TEXT_PRIMARY)
+                            .color(p.text_primary)
                             .size(13.5)
                             .strong(),
                     );
                     ui.label(
                         egui::RichText::new(&step.commentary)
-                            .color(TEXT_SECONDARY)
+                            .color(p.text_secondary)
                             .size(12.0),
                     );
                     ui.add_space(8.0);
@@ -405,7 +405,7 @@ pub fn render_curriculum_tab(
                                     if let Some(ref note) = step.solution_note {
                                         ui.label(
                                             egui::RichText::new(note)
-                                                .color(GREEN)
+                                                .color(p.green)
                                                 .size(12.0),
                                         );
                                     }
@@ -456,7 +456,7 @@ pub fn render_curriculum_tab(
         });
 
     egui::CentralPanel::default()
-        .frame(egui::Frame::new().fill(BG_BASE).inner_margin(egui::Margin::same(14)))
+        .frame(egui::Frame::new().fill(p.bg_base).inner_margin(egui::Margin::same(14)))
         .show(ui, |ui| {
             let Some(ref mut sess) = st.session else {
                 return;
@@ -464,11 +464,7 @@ pub fn render_curriculum_tab(
             let arrows: Vec<BoardArrow> = sess
                 .arrows
                 .iter()
-                .map(|a| BoardArrow {
-                    from: a.from,
-                    to: a.to,
-                    color: arrow_color_for(&a.style),
-                })
+                .map(|a| BoardArrow::new(a.from, a.to, arrow_color_for(&a.style)))
                 .collect();
             let mut highlights = highlights_from_specs(&step.annotation.highlights);
             for h in &sess.highlights {

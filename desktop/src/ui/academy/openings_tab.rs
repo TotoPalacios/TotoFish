@@ -19,10 +19,7 @@ use crate::ui::academy::{
 };
 use crate::ui::board::{render_board_stage, BoardArrow, BoardInteraction, BoardProps, PlayerStrip};
 use crate::ui::pieces::PieceTextures;
-use crate::ui::theme::{
-    ACCENT_RED, BG_BASE, BG_ELEVATED, BG_SURFACE, GREEN, INFO_BLUE, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY,
-};
+use crate::ui::theme::palette;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OpeningSubMode {
@@ -296,6 +293,7 @@ pub fn render_openings_tab(
 ) -> bool {
     let mut dirty = false;
 
+    let p = palette(ui.ctx());
     egui::Panel::left("academy_openings_sidebar")
         .resizable(true)
         .default_size(275.0)
@@ -303,7 +301,7 @@ pub fn render_openings_tab(
         .max_size(360.0)
         .frame(
             egui::Frame::new()
-                .fill(BG_SURFACE)
+                .fill(p.bg_surface)
                 .stroke(Stroke::NONE)
                 .inner_margin(egui::Margin::same(10)),
         )
@@ -311,7 +309,7 @@ pub fn render_openings_tab(
             ui.horizontal(|ui| {
                 ui.label(
                     egui::RichText::new("OPENING REPERTOIRES")
-                        .color(TEXT_MUTED)
+                        .color(p.text_muted)
                         .size(10.5)
                         .strong(),
                 );
@@ -326,7 +324,7 @@ pub fn render_openings_tab(
             if st.show_import {
                 ui.add_space(6.0);
                 egui::Frame::new()
-                    .fill(BG_ELEVATED)
+                    .fill(p.bg_nested)
                     .stroke(Stroke::NONE)
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(egui::Margin::same(8))
@@ -386,7 +384,7 @@ pub fn render_openings_tab(
                         if let Some((ok, ref msg)) = st.import_status {
                             ui.label(
                                 egui::RichText::new(msg)
-                                    .color(if ok { GREEN } else { ACCENT_RED })
+                                    .color(if ok { p.green } else { p.accent })
                                     .size(11.0),
                             );
                         }
@@ -407,15 +405,11 @@ pub fn render_openings_tab(
                         let due = due_nodes_for_course(c, srs).len();
                         egui::Frame::new()
                             .fill(if active {
-                                BG_ELEVATED
+                                p.bg_nested
                             } else {
                                 egui::Color32::TRANSPARENT
                             })
-                            .stroke(if active {
-                                Stroke::new(1.0, ACCENT_RED)
-                            } else {
-                                Stroke::NONE
-                            })
+                            .stroke(Stroke::NONE)
                             .corner_radius(CornerRadius::same(6))
                             .inner_margin(egui::Margin::symmetric(8, 6))
                             .show(ui, |ui| {
@@ -424,7 +418,7 @@ pub fn render_openings_tab(
                                     .add(
                                         egui::Button::new(
                                             egui::RichText::new(format!("{}{}", c.name, badge))
-                                                .color(TEXT_PRIMARY)
+                                                .color(if active { p.accent } else { p.text_primary })
                                                 .strong()
                                                 .size(12.0),
                                         )
@@ -436,7 +430,7 @@ pub fn render_openings_tab(
                                 }
                                 ui.label(
                                     egui::RichText::new(format!("{}  |  {} due", c.color, due))
-                                        .color(TEXT_MUTED)
+                                        .color(p.text_muted)
                                         .size(10.5),
                                 );
                                 progress_bar_compact(
@@ -464,20 +458,20 @@ pub fn render_openings_tab(
         .max_size(560.0)
         .frame(
             egui::Frame::new()
-                .fill(BG_SURFACE)
+                .fill(p.bg_surface)
                 .stroke(Stroke::NONE)
                 .inner_margin(egui::Margin::same(12)),
         )
         .show(ui, |ui| {
             ui.label(
                 egui::RichText::new(&course.name)
-                    .color(TEXT_PRIMARY)
+                    .color(p.text_primary)
                     .size(16.0)
                     .strong(),
             );
             ui.label(
                 egui::RichText::new(&course.summary)
-                    .color(TEXT_SECONDARY)
+                    .color(p.text_secondary)
                     .size(11.5),
             );
             ui.add_space(8.0);
@@ -520,20 +514,20 @@ pub fn render_openings_tab(
                         .show(ui, |ui| {
                             if st.study_step_idx == 0 {
                                 egui::Frame::new()
-                                    .fill(BG_ELEVATED)
+                                    .fill(p.bg_nested)
                                     .corner_radius(CornerRadius::same(6))
                                     .inner_margin(egui::Margin::same(8))
                                     .show(ui, |ui| {
                                         ui.label(
                                             egui::RichText::new("Press > or click any move below to step through strategic plans.")
-                                                .color(TEXT_SECONDARY)
+                                                .color(p.text_secondary)
                                                 .size(12.0),
                                         );
                                     });
                             } else if let Some(active_node) = nodes.get(st.study_step_idx - 1) {
                                 egui::Frame::new()
-                                    .fill(BG_ELEVATED)
-                                    .stroke(Stroke::new(1.0, INFO_BLUE))
+                                    .fill(p.bg_nested)
+                                    .stroke(Stroke::NONE)
                                     .corner_radius(CornerRadius::same(6))
                                     .inner_margin(egui::Margin::same(10))
                                     .show(ui, |ui| {
@@ -542,13 +536,13 @@ pub fn render_openings_tab(
                                                 "Ply {}: {}",
                                                 active_node.depth_ply, active_node.move_san
                                             ))
-                                            .color(INFO_BLUE)
+                                            .color(p.info_blue)
                                             .size(13.0)
                                             .strong(),
                                         );
                                         ui.label(
                                             egui::RichText::new(&active_node.strategic_idea)
-                                                .color(TEXT_PRIMARY)
+                                                .color(p.text_primary)
                                                 .size(12.0),
                                         );
                                     });
@@ -563,8 +557,8 @@ pub fn render_openings_tab(
                                 }
                             }
                         });
-                    if let Some(p) = pick_step {
-                        st.study_step_idx = p;
+                    if let Some(step_i) = pick_step {
+                        st.study_step_idx = step_i;
                         st.rebuild_session();
                     }
                 }
@@ -572,7 +566,7 @@ pub fn render_openings_tab(
                     let q_len = st.drill_queue_keys.len();
                     ui.label(
                         egui::RichText::new(format!("Card {}/{}", (st.drill_pos + 1).min(q_len), q_len))
-                            .color(TEXT_MUTED)
+                            .color(p.text_muted)
                             .monospace()
                             .size(11.5),
                     );
@@ -585,19 +579,19 @@ pub fn render_openings_tab(
                         if st.awaiting_rating {
                             if let Some(node) = st.active_drill_node() {
                                 egui::Frame::new()
-                                    .fill(BG_ELEVATED)
+                                    .fill(p.bg_nested)
                                     .corner_radius(CornerRadius::same(6))
                                     .inner_margin(egui::Margin::same(8))
                                     .show(ui, |ui| {
                                         ui.label(
                                             egui::RichText::new(format!("Idea ({}): {}", node.move_san, node.strategic_idea))
-                                                .color(TEXT_PRIMARY)
+                                                .color(p.text_primary)
                                                 .size(12.0),
                                         );
                                     });
                             }
                             ui.add_space(8.0);
-                            ui.label(egui::RichText::new("Rate recall (keys 1-4):").color(TEXT_SECONDARY).size(11.5));
+                            ui.label(egui::RichText::new("Rate recall (keys 1-4):").color(p.text_secondary).size(11.5));
                             let mut rate_pick = None;
                             ui.horizontal(|ui| {
                                 for (r, lbl) in [(1, "1 Again"), (2, "2 Hard"), (3, "3 Good"), (4, "4 Easy")] {
@@ -628,7 +622,7 @@ pub fn render_openings_tab(
         });
 
     egui::CentralPanel::default()
-        .frame(egui::Frame::new().fill(BG_BASE).inner_margin(egui::Margin::same(14)))
+        .frame(egui::Frame::new().fill(p.bg_base).inner_margin(egui::Margin::same(14)))
         .show(ui, |ui| {
             let mut study_hl = if st.sub_mode == OpeningSubMode::Study && st.study_step_idx > 0 {
                 st.line_nodes()
@@ -647,11 +641,7 @@ pub fn render_openings_tab(
             let arrows: Vec<BoardArrow> = sess
                 .arrows
                 .iter()
-                .map(|a| BoardArrow {
-                    from: a.from,
-                    to: a.to,
-                    color: arrow_color_for(&a.style),
-                })
+                .map(|a| BoardArrow::new(a.from, a.to, arrow_color_for(&a.style)))
                 .collect();
             let props = BoardProps {
                 id_salt: "academy_openings_board",

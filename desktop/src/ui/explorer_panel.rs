@@ -7,7 +7,7 @@ use crate::analysis::explorer::query_explorer;
 use crate::db::store::Store;
 use crate::models::{ExplorerMove, ExplorerResponse};
 use crate::ui::charts::render_wdl_bar;
-use crate::ui::theme::{subtle_card_frame, ACCENT_RED, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY};
+use crate::ui::theme::{palette, studio_card_elevated, studio_underline_tabs};
 
 pub struct ExplorerWidgetState {
     pub source: String,
@@ -53,6 +53,7 @@ impl ExplorerWidgetState {
         allow_open_game: bool,
     ) -> ExplorerAction {
         let mut action = ExplorerAction::None;
+        let p = palette(ctx);
 
         // drain completed background lookups matching current key
         while let Ok((key, resp)) = self.rx.try_recv() {
@@ -62,18 +63,19 @@ impl ExplorerWidgetState {
             }
         }
 
-        ui.horizontal(|ui| {
-            for (src, label) in [
-                ("personal", "Personal"),
-                ("masters", "Masters"),
-                ("lichess", "Club"),
-            ] {
-                let selected = self.source == src;
-                if ui.selectable_label(selected, label).clicked() && !selected {
-                    self.source = src.to_string();
-                }
+        let items = [
+            ("personal", "Personal".to_string()),
+            ("masters", "Masters".to_string()),
+            ("lichess", "Club".to_string()),
+        ];
+        if let Some(next_src) =
+            studio_underline_tabs(ui, "explorer_src_tabs", &items, self.source.as_str(), p)
+        {
+            if self.source != next_src {
+                self.source = next_src.to_string();
             }
-        });
+        }
+        ui.add_space(6.0);
 
         let req_key = format!("{}|{}", self.source, fen);
         if self.last_key != req_key {
@@ -107,12 +109,12 @@ impl ExplorerWidgetState {
             } else {
                 "Reference games".to_string()
             };
-            ui.label(RichText::new(label).color(TEXT_SECONDARY).size(11.5));
+            ui.label(RichText::new(label).color(p.text_secondary).size(11.5));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
                     RichText::new(format!("{} games", total_games))
                         .monospace()
-                        .color(TEXT_MUTED)
+                        .color(p.text_muted)
                         .size(11.0),
                 );
             });
@@ -121,8 +123,8 @@ impl ExplorerWidgetState {
         if let Some(ref data) = self.data {
             if !data.available {
                 if let Some(ref err) = data.error {
-                    subtle_card_frame().show(ui, |ui| {
-                        ui.label(RichText::new(err).color(ACCENT_RED).size(11.5));
+                    studio_card_elevated(p).show(ui, |ui| {
+                        ui.label(RichText::new(err).color(p.accent).size(11.5));
                     });
                 }
             }
@@ -138,7 +140,12 @@ impl ExplorerWidgetState {
                                 if ui
                                     .add_sized(
                                         [56.0, 22.0],
-                                        egui::Button::new(RichText::new(&mv.san).monospace().strong()),
+                                        egui::Button::new(
+                                            RichText::new(&mv.san)
+                                                .monospace()
+                                                .color(p.text_primary)
+                                                .strong(),
+                                        ),
                                     )
                                     .on_hover_text(hint)
                                     .clicked()
@@ -150,7 +157,7 @@ impl ExplorerWidgetState {
                                     egui::Label::new(
                                         RichText::new(mv.total.to_string())
                                             .monospace()
-                                            .color(TEXT_SECONDARY)
+                                            .color(p.text_secondary)
                                             .size(11.0),
                                     ),
                                 );
@@ -164,12 +171,17 @@ impl ExplorerWidgetState {
                 } else {
                     "No reference games found for this position."
                 };
-                ui.label(RichText::new(msg).color(TEXT_MUTED).size(11.5));
+                ui.label(RichText::new(msg).color(p.text_muted).size(11.5));
             }
 
             if allow_open_game && self.source == "personal" && !data.recent_games.is_empty() {
                 ui.add_space(6.0);
-                ui.label(RichText::new("MATCHING GAMES").color(TEXT_MUTED).size(10.5).strong());
+                ui.label(
+                    RichText::new("MATCHING GAMES")
+                        .color(p.text_muted)
+                        .size(10.5)
+                        .strong(),
+                );
                 for g in &data.recent_games {
                     let text = format!(
                         "{} vs {}  ({} | {})",
@@ -177,7 +189,7 @@ impl ExplorerWidgetState {
                     );
                     if ui
                         .add(
-                            egui::Button::new(RichText::new(text).color(TEXT_PRIMARY).size(11.5))
+                            egui::Button::new(RichText::new(text).color(p.text_primary).size(11.5))
                                 .frame(false),
                         )
                         .clicked()
