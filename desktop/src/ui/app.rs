@@ -29,7 +29,7 @@ use crate::models::{
 };
 use crate::ui::academy::{render_academy_view, AcademyHotkey, AcademyViewState};
 use crate::ui::board::{
-    blue_arrow_color, green_arrow_color, render_board_stage, BoardArrow, BoardInteraction,
+    green_arrow_color, purple_arrow_color, render_board_stage, BoardArrow, BoardInteraction,
     BoardProps, PlayerStrip,
 };
 use crate::ui::diagnostics_view::{render_diagnostics_view, DiagnosticsViewState};
@@ -1654,7 +1654,7 @@ impl TotoFishApp {
 
         let mut arrows = Vec::new();
         if let Some(ref hover_uci) = self.review_panel.hovered_arrow_uci {
-            if let Some(a) = BoardArrow::from_uci(hover_uci, blue_arrow_color()) {
+            if let Some(a) = BoardArrow::from_uci(hover_uci, purple_arrow_color()) {
                 arrows.push(a);
             }
         } else if !is_exploring && self.current_ply > 0 {

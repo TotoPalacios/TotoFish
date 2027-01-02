@@ -5,7 +5,7 @@ use egui::{
     Align2, Color32, CornerRadius, FontId, Id, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui,
     Vec2,
 };
-use shakmaty::{Color, File, Position, Rank, Role, Square};
+use shakmaty::{Chess, Color, File, Piece, Position, Rank, Role, Square};
 
 use crate::analysis::scoring::eval_to_win_pct;
 use crate::chess_util::{
@@ -19,6 +19,175 @@ use crate::ui::theme::{
 
 const WHEEL_STEP_THRESHOLD: f32 = 24.0;
 const WHEEL_COOLDOWN_MS: u64 = 35;
+
+pub const PIECE_GLIDE_MS: f32 = 165.0;
+pub const BADGE_POP_MS: f32 = 120.0;
+pub const ARROW_FADE_MS: f32 = 180.0;
+pub const MATE_BURST_MS: f32 = 420.0;
+pub const PILL_EXPAND_MS: f32 = 220.0;
+pub const PILL_COLLAPSE_MS: f32 = 220.0;
+pub const OUT_OF_BOOK_HOLD_MS: f32 = 2000.0;
+pub const YOU_WIN_HOLD_MS: f32 = 1800.0;
+
+/// Cubic ease-out curve in [0.0, 1.0].
+pub fn cubic_ease_out(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
+/// Linearly interpolate between two screen positions with cubic ease-out.
+pub fn lerp_pos_eased(from: Pos2, to: Pos2, raw_t: f32) -> Pos2 {
+    let k = cubic_ease_out(raw_t);
+    Pos2::new(from.x + (to.x - from.x) * k, from.y + (to.y - from.y) * k)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PillPhase {
+    Expanding,
+    Holding,
+    Collapsing,
+    Settled,
+}
+
+/// Computes the horizontal expansion factor [0.0, 1.0] and current phase for an expanding pill toast.
+pub fn pill_expand_state(
+    elapsed_ms: f32,
+    expand_ms: f32,
+    hold_ms: f32,
+    collapse_ms: f32,
+) -> (PillPhase, f32) {
+    if elapsed_ms < 0.0 {
+        return (PillPhase::Expanding, 0.0);
+    }
+    if elapsed_ms < expand_ms {
+        let t = if expand_ms > 0.0 { elapsed_ms / expand_ms } else { 1.0 };
+        (PillPhase::Expanding, cubic_ease_out(t))
+    } else if elapsed_ms < expand_ms + hold_ms {
+        (PillPhase::Holding, 1.0)
+    } else if elapsed_ms < expand_ms + hold_ms + collapse_ms {
+        let c = elapsed_ms - expand_ms - hold_ms;
+        let t = if collapse_ms > 0.0 { c / collapse_ms } else { 1.0 };
+        (PillPhase::Collapsing, 1.0 - cubic_ease_out(t))
+    } else {
+        (PillPhase::Settled, 0.0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PieceGlide {
+    pub from: Square,
+    pub to: Square,
+    pub piece: Piece,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActivePillToast {
+    pub square: Square,
+    pub kind: PillToastKind,
+    pub started_at: Instant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PillToastKind {
+    OutOfBook,
+    YouWin,
+}
+
+/// Diffs two consecutive board positions to produce piece glide tracks (including dual-piece
+/// castling) and any captured piece that should remain visible underneath until the attacker lands.
+pub fn compute_move_glides(
+    prev_pos: &Chess,
+    next_pos: &Chess,
+    last_move: Option<(Square, Square)>,
+) -> (Vec<PieceGlide>, Option<(Square, Piece)>) {
+    let prev_b = prev_pos.board();
+    let next_b = next_pos.board();
+
+    let mut vanished: Vec<(Square, Piece)> = Vec::new();
+    let mut appeared: Vec<(Square, Piece)> = Vec::new();
+    for sq in Square::ALL {
+        let a = prev_b.piece_at(sq);
+        let b = next_b.piece_at(sq);
+        if a != b {
+            if let Some(p) = a {
+                vanished.push((sq, p));
+            }
+            if let Some(p) = b {
+                appeared.push((sq, p));
+            }
+        }
+    }
+    if vanished.is_empty() || appeared.is_empty() || vanished.len() > 3 || appeared.len() > 3 {
+        return (Vec::new(), None);
+    }
+
+    // 1. Castling (or stepping back out of castling): king + rook of same color move simultaneously.
+    for &(k_from, k_piece) in &vanished {
+        if k_piece.role == Role::King {
+            if let Some(&(k_to, _)) = appeared.iter().find(|&&(_, p)| p == k_piece) {
+                let rook = Piece {
+                    color: k_piece.color,
+                    role: Role::Rook,
+                };
+                if let (Some(&(r_from, _)), Some(&(r_to, _))) = (
+                    vanished.iter().find(|&&(_, p)| p == rook),
+                    appeared.iter().find(|&&(_, p)| p == rook),
+                ) {
+                    return (
+                        vec![
+                            PieceGlide {
+                                from: k_from,
+                                to: k_to,
+                                piece: k_piece,
+                            },
+                            PieceGlide {
+                                from: r_from,
+                                to: r_to,
+                                piece: rook,
+                            },
+                        ],
+                        None,
+                    );
+                }
+            }
+        }
+    }
+
+    // 2. Direct single move (including promotion, capture, and en passant) using last_move hint.
+    if let Some((from, to)) = last_move {
+        if let (Some(prev_pc), Some(next_pc)) = (prev_b.piece_at(from), next_b.piece_at(to)) {
+            if prev_pc.color == next_pc.color && next_b.piece_at(from) != Some(prev_pc) {
+                let mut captured = prev_b.piece_at(to).filter(|p| p.color != prev_pc.color).map(|p| (to, p));
+                if captured.is_none() && prev_pc.role == Role::Pawn && from.file() != to.file() {
+                    let ep_sq = Square::from_coords(to.file(), from.rank());
+                    if let Some(ep_pc) = prev_b.piece_at(ep_sq) {
+                        if ep_pc.color != prev_pc.color && next_b.piece_at(ep_sq).is_none() {
+                            captured = Some((ep_sq, ep_pc));
+                        }
+                    }
+                }
+                return (
+                    vec![PieceGlide {
+                        from,
+                        to,
+                        piece: next_pc,
+                    }],
+                    captured,
+                );
+            }
+        }
+    }
+
+    // 3. Fallback (e.g. stepping backward one move): match a single moved piece by identity.
+    for &(from, pc) in &vanished {
+        if let Some(&(to, _)) = appeared.iter().find(|&&(_, p)| p == pc) {
+            let captured = prev_b.piece_at(to).filter(|p| p.color != pc.color).map(|p| (to, p));
+            return (vec![PieceGlide { from, to, piece: pc }], captured);
+        }
+    }
+
+    (Vec::new(), None)
+}
 
 /// Normalizes notched mouse wheels and high-resolution trackpad deltas into at most one move step.
 /// Positive `delta_y` (scroll up) returns `-1` (previous move); negative returns `+1` (next move).
@@ -83,6 +252,19 @@ pub struct BoardInteraction {
     pub last_fen: String,
     pub wheel_accum: f32,
     pub wheel_last_step: Option<Instant>,
+    // phase 2 board animation state
+    pub skip_next_glide: bool,
+    pub active_glides: Vec<PieceGlide>,
+    pub captured_underneath: Option<(Square, Piece)>,
+    pub glide_started_at: Option<Instant>,
+    pub badge_key: Option<(Square, String)>,
+    pub badge_started_at: Option<Instant>,
+    pub prev_grade_cls: Option<String>,
+    pub pill_toast: Option<ActivePillToast>,
+    pub mate_started_at: Option<Instant>,
+    pub was_checkmate: bool,
+    pub arrow_sig: Vec<(Square, Square, Color32)>,
+    pub arrow_started_at: Option<Instant>,
 }
 
 impl BoardInteraction {
@@ -96,15 +278,117 @@ impl BoardInteraction {
         self.pending_promo = None;
     }
 
-    fn sync_fen(&mut self, fen: &str) {
-        if self.last_fen != fen {
-            self.last_fen = fen.to_string();
+    fn sync_state(
+        &mut self,
+        fen: &str,
+        next_pos: &Chess,
+        last_move: Option<(Square, Square)>,
+        grade_badge: Option<(Square, &str)>,
+        is_exploring: bool,
+        arrows: &[BoardArrow],
+        now: Instant,
+    ) {
+        let fen_changed = self.last_fen != fen;
+        if fen_changed {
+            let prev_fen = std::mem::replace(&mut self.last_fen, fen.to_string());
             self.selected = None;
             self.dragging_from = None;
             self.drag_pos = None;
             self.pending_promo = None;
             self.user_highlights.clear();
             self.user_arrows.clear();
+
+            if self.skip_next_glide {
+                self.skip_next_glide = false;
+                self.active_glides.clear();
+                self.captured_underneath = None;
+                self.glide_started_at = None;
+            } else if !prev_fen.is_empty() {
+                if let Ok(prev_pos) = parse_fen(&prev_fen) {
+                    let (glides, cap) = compute_move_glides(&prev_pos, next_pos, last_move);
+                    if !glides.is_empty() {
+                        self.active_glides = glides;
+                        self.captured_underneath = cap;
+                        self.glide_started_at = Some(now);
+                    } else {
+                        self.active_glides.clear();
+                        self.captured_underneath = None;
+                        self.glide_started_at = None;
+                    }
+                }
+            }
+
+            // detect leaving opening theory ("OUT OF BOOK")
+            let curr_cls = if !is_exploring {
+                grade_badge.map(|(_, c)| c)
+            } else {
+                None
+            };
+            if self.prev_grade_cls.as_deref() == Some("book") {
+                if let Some((sq, cls)) = grade_badge {
+                    if !is_exploring && cls != "book" {
+                        self.pill_toast = Some(ActivePillToast {
+                            square: sq,
+                            kind: PillToastKind::OutOfBook,
+                            started_at: now,
+                        });
+                    }
+                }
+            } else if self
+                .pill_toast
+                .map(|t| t.kind == PillToastKind::OutOfBook)
+                .unwrap_or(false)
+            {
+                self.pill_toast = None;
+            }
+            self.prev_grade_cls = curr_cls.map(|s| s.to_string());
+
+            // detect checkmate entry/exit
+            let is_mate = next_pos.is_checkmate();
+            if is_mate && !self.was_checkmate {
+                self.mate_started_at = Some(now);
+                let winner = !next_pos.turn();
+                if let Some(w_king) = next_pos.board().king_of(winner) {
+                    self.pill_toast = Some(ActivePillToast {
+                        square: w_king,
+                        kind: PillToastKind::YouWin,
+                        started_at: now,
+                    });
+                }
+            } else if !is_mate {
+                self.mate_started_at = None;
+                if self
+                    .pill_toast
+                    .map(|t| t.kind == PillToastKind::YouWin)
+                    .unwrap_or(false)
+                {
+                    self.pill_toast = None;
+                }
+            }
+            self.was_checkmate = is_mate;
+        }
+
+        // badge pop-in when destination badge changes
+        let new_badge_key = if !is_exploring {
+            grade_badge.map(|(sq, cls)| (sq, cls.to_string()))
+        } else {
+            None
+        };
+        if new_badge_key != self.badge_key {
+            self.badge_key = new_badge_key;
+            self.badge_started_at = self.badge_key.as_ref().map(|_| now);
+        }
+
+        // smooth arrow draw/fade when arrows change
+        let new_sig: Vec<(Square, Square, Color32)> =
+            arrows.iter().map(|a| (a.from, a.to, a.color)).collect();
+        if new_sig != self.arrow_sig {
+            self.arrow_sig = new_sig;
+            self.arrow_started_at = if self.arrow_sig.is_empty() {
+                None
+            } else {
+                Some(now)
+            };
         }
     }
 }
@@ -177,6 +461,27 @@ fn screen_to_sq(pos: Pos2, rect: Rect, sq_size: f32, orientation: Color) -> Opti
     Some(Square::from_coords(File::ALL[f], Rank::ALL[r]))
 }
 
+fn paint_arrow_animated(
+    painter: &egui::Painter,
+    from: Pos2,
+    to: Pos2,
+    sq_size: f32,
+    color: Color32,
+    progress: f32,
+) {
+    let k = cubic_ease_out(progress);
+    if k <= 0.01 {
+        return;
+    }
+    let alpha = ((color.a() as f32) * k).round().clamp(0.0, 255.0) as u8;
+    let faded = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha);
+    let draw_to = Pos2::new(
+        from.x + (to.x - from.x) * (0.25 + 0.75 * k),
+        from.y + (to.y - from.y) * (0.25 + 0.75 * k),
+    );
+    paint_arrow(painter, from, draw_to, sq_size, faded);
+}
+
 fn paint_arrow(painter: &egui::Painter, from: Pos2, to: Pos2, sq_size: f32, color: Color32) {
     let vec = to - from;
     let len = vec.length();
@@ -204,6 +509,147 @@ fn paint_arrow(painter: &egui::Painter, from: Pos2, to: Pos2, sq_size: f32, colo
         shaft_end - perp * head_w,
     ];
     painter.add(Shape::convex_polygon(head, color, Stroke::NONE));
+}
+
+fn paint_book_icon(painter: &egui::Painter, center: Pos2, radius: f32, ink: Color32) {
+    let s = radius * 0.52;
+    let stroke = Stroke::new((radius * 0.14).max(1.3), ink);
+    // open book: two symmetrical pages + center spine
+    let left_page = vec![
+        Pos2::new(center.x, center.y - s * 0.55),
+        Pos2::new(center.x - s * 0.92, center.y - s * 0.72),
+        Pos2::new(center.x - s * 0.92, center.y + s * 0.55),
+        Pos2::new(center.x, center.y + s * 0.72),
+    ];
+    let right_page = vec![
+        Pos2::new(center.x, center.y - s * 0.55),
+        Pos2::new(center.x + s * 0.92, center.y - s * 0.72),
+        Pos2::new(center.x + s * 0.92, center.y + s * 0.55),
+        Pos2::new(center.x, center.y + s * 0.72),
+    ];
+    painter.add(Shape::closed_line(left_page, stroke));
+    painter.add(Shape::closed_line(right_page, stroke));
+}
+
+fn paint_crown_icon(painter: &egui::Painter, center: Pos2, radius: f32, ink: Color32) {
+    let s = radius * 0.56;
+    let pts = vec![
+        Pos2::new(center.x - s * 0.85, center.y + s * 0.55),
+        Pos2::new(center.x - s * 0.95, center.y - s * 0.38),
+        Pos2::new(center.x - s * 0.38, center.y + s * 0.05),
+        Pos2::new(center.x, center.y - s * 0.65),
+        Pos2::new(center.x + s * 0.38, center.y + s * 0.05),
+        Pos2::new(center.x + s * 0.95, center.y - s * 0.38),
+        Pos2::new(center.x + s * 0.85, center.y + s * 0.55),
+    ];
+    painter.add(Shape::convex_polygon(
+        vec![
+            Pos2::new(center.x - s * 0.85, center.y + s * 0.55),
+            Pos2::new(center.x - s * 0.85, center.y + s * 0.28),
+            Pos2::new(center.x + s * 0.85, center.y + s * 0.28),
+            Pos2::new(center.x + s * 0.85, center.y + s * 0.55),
+        ],
+        ink,
+        Stroke::NONE,
+    ));
+    painter.add(Shape::closed_line(pts, Stroke::new((radius * 0.14).max(1.4), ink)));
+    // fill the three crown peaks cleanly
+    for tri in [
+        vec![
+            Pos2::new(center.x - s * 0.85, center.y + s * 0.32),
+            Pos2::new(center.x - s * 0.95, center.y - s * 0.38),
+            Pos2::new(center.x - s * 0.32, center.y + s * 0.32),
+        ],
+        vec![
+            Pos2::new(center.x - s * 0.42, center.y + s * 0.32),
+            Pos2::new(center.x, center.y - s * 0.65),
+            Pos2::new(center.x + s * 0.42, center.y + s * 0.32),
+        ],
+        vec![
+            Pos2::new(center.x + s * 0.32, center.y + s * 0.32),
+            Pos2::new(center.x + s * 0.95, center.y - s * 0.38),
+            Pos2::new(center.x + s * 0.85, center.y + s * 0.32),
+        ],
+    ] {
+        painter.add(Shape::convex_polygon(tri, ink, Stroke::NONE));
+    }
+}
+
+fn paint_expanding_pill_toast(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    kind: PillToastKind,
+    pop_scale: f32,
+    expand: f32,
+) {
+    let r = (radius * pop_scale).max(1.0);
+    let (circle_bg, pill_bg, label, label_col, icon_ink) = match kind {
+        PillToastKind::OutOfBook => (
+            Color32::from_rgb(0x8B, 0x5E, 0x3C),
+            Color32::from_rgb(0xF5, 0xF3, 0xEF),
+            "OUT OF BOOK",
+            Color32::from_rgb(0x18, 0x18, 0x1B),
+            Color32::from_rgb(0xFA, 0xF8, 0xF5),
+        ),
+        PillToastKind::YouWin => (
+            Color32::from_rgb(0xFA, 0xCC, 0x15),
+            Color32::from_rgb(0xFA, 0xCC, 0x15),
+            "YOU WIN!",
+            Color32::from_rgb(0x14, 0x14, 0x18),
+            Color32::from_rgb(0x14, 0x14, 0x18),
+        ),
+    };
+
+    let full_text_w = match kind {
+        PillToastKind::OutOfBook => (r * 7.2).max(86.0),
+        PillToastKind::YouWin => (r * 5.6).max(68.0),
+    };
+    let extra_w = full_text_w * expand.clamp(0.0, 1.0);
+    let pill_rect = Rect::from_min_max(
+        Pos2::new(center.x - r, center.y - r),
+        Pos2::new(center.x + r + extra_w, center.y + r),
+    );
+    let cr = CornerRadius::same(r.round().clamp(1.0, 255.0) as u8);
+
+    // outer pill body extending right from the circular icon
+    if extra_w > 1.0 {
+        painter.rect(
+            pill_rect,
+            cr,
+            pill_bg,
+            Stroke::new(1.2, Color32::from_rgba_unmultiplied(0x09, 0x09, 0x0A, 180)),
+            StrokeKind::Outside,
+        );
+    }
+
+    // circular icon cap on the left
+    painter.circle(
+        center,
+        r,
+        circle_bg,
+        Stroke::new(1.4, Color32::from_rgb(0x09, 0x09, 0x0A)),
+    );
+    if r >= 5.0 {
+        match kind {
+            PillToastKind::OutOfBook => paint_book_icon(painter, center, r, icon_ink),
+            PillToastKind::YouWin => paint_crown_icon(painter, center, r, icon_ink),
+        }
+    }
+
+    // fade label in once pill has opened past ~35%
+    if expand > 0.35 {
+        let txt_alpha = (((expand - 0.35) / 0.65).clamp(0.0, 1.0) * 255.0) as u8;
+        let col = Color32::from_rgba_unmultiplied(label_col.r(), label_col.g(), label_col.b(), txt_alpha);
+        let text_x = center.x + r + (extra_w * 0.48);
+        painter.text(
+            Pos2::new(text_x, center.y),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional((r * 0.88).clamp(9.5, 13.0)),
+            col,
+        );
+    }
 }
 
 fn render_eval_bar(ui: &mut Ui, height: f32, cp: Option<i32>, mate: Option<i32>, flipped: bool) {
@@ -337,13 +783,22 @@ pub fn render_board_stage(
     props: &BoardProps<'_>,
     state: &mut BoardInteraction,
 ) -> BoardActions {
-    state.sync_fen(props.fen);
     let mut actions = BoardActions::default();
 
     let Ok(pos) = parse_fen(props.fen) else {
         ui.colored_label(ACCENT_RED, format!("Invalid FEN: {}", props.fen));
         return actions;
     };
+    let now = Instant::now();
+    state.sync_state(
+        props.fen,
+        &pos,
+        props.last_move,
+        props.grade_badge,
+        props.is_exploring,
+        props.arrows,
+        now,
+    );
     let turn = pos.turn();
     let dests: BTreeMap<Square, Vec<Square>> = if props.can_move {
         legal_dests(props.fen)
@@ -467,6 +922,7 @@ pub fn render_board_stage(
                                         if is_promotion_move(props.fen, from, to) {
                                             state.pending_promo = Some((from, to));
                                         } else {
+                                            state.skip_next_glide = true;
                                             actions.user_move = Some(PendingMove {
                                                 from,
                                                 to,
@@ -521,7 +977,18 @@ pub fn render_board_stage(
                 }
             }
 
-            let king_in_check = if pos.is_check() {
+            let is_checkmate = pos.is_checkmate();
+            let mated_king_sq = if is_checkmate {
+                pos.board().king_of(turn)
+            } else {
+                None
+            };
+            let mate_deliverer_sq = if is_checkmate {
+                props.last_move.map(|(_, to)| to)
+            } else {
+                None
+            };
+            let king_in_check = if !is_checkmate && pos.is_check() {
                 pos.board().king_of(turn)
             } else {
                 None
@@ -552,6 +1019,21 @@ pub fn render_board_stage(
                         (false, false) => colors.dark,
                     };
                     painter.rect_filled(sq_rect, CornerRadius::ZERO, bg);
+
+                    // checkmate square fills: solid red on mated king, muted dark red on deliverer
+                    if mated_king_sq == Some(sq) {
+                        painter.rect_filled(
+                            sq_rect,
+                            CornerRadius::ZERO,
+                            Color32::from_rgb(0xE2, 0x21, 0x1C),
+                        );
+                    } else if mate_deliverer_sq == Some(sq) {
+                        painter.rect_filled(
+                            sq_rect,
+                            CornerRadius::ZERO,
+                            Color32::from_rgb(0x7F, 0x1D, 0x1D),
+                        );
+                    }
 
                     for &(hsq, hcol) in props.highlights {
                         if hsq == sq {
@@ -631,10 +1113,33 @@ pub fn render_board_stage(
                 }
             }
 
-            // 3. draw pieces (skipping dragged piece drawn last on top)
+            let mut anim_active = false;
+
+            // evaluate active piece glide timing (165ms cubic ease-out)
+            let glide_t = if let Some(started) = state.glide_started_at {
+                let elapsed = now.saturating_duration_since(started).as_secs_f32() * 1000.0;
+                if elapsed >= PIECE_GLIDE_MS {
+                    state.active_glides.clear();
+                    state.captured_underneath = None;
+                    state.glide_started_at = None;
+                    1.0
+                } else {
+                    anim_active = true;
+                    elapsed / PIECE_GLIDE_MS
+                }
+            } else {
+                1.0
+            };
+
+            // 3. draw pieces (static -> captured underneath -> gliding pieces on top)
             let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
             for (sq, piece) in pos.board().iter() {
                 if state.dragging_from == Some(sq) {
+                    continue;
+                }
+                if !state.active_glides.is_empty()
+                    && state.active_glides.iter().any(|g| g.to == sq)
+                {
                     continue;
                 }
                 let tr = sq_to_screen(sq, rect, sq_size, props.orientation);
@@ -642,11 +1147,39 @@ pub fn render_board_stage(
                 painter.image(tex.id(), tr, uv, Color32::WHITE);
             }
 
-            // 4. draw engine and user arrows
+            if !state.active_glides.is_empty() {
+                // keep captured piece visible underneath until the attacker lands
+                if let Some((cap_sq, cap_piece)) = state.captured_underneath {
+                    let tr = sq_to_screen(cap_sq, rect, sq_size, props.orientation);
+                    let tex = pieces.get(cap_piece.color, cap_piece.role);
+                    painter.image(tex.id(), tr, uv, Color32::WHITE);
+                }
+                for g in &state.active_glides {
+                    let from_r = sq_to_screen(g.from, rect, sq_size, props.orientation);
+                    let to_r = sq_to_screen(g.to, rect, sq_size, props.orientation);
+                    let cur_min = lerp_pos_eased(from_r.min, to_r.min, glide_t);
+                    let cur_r = Rect::from_min_size(cur_min, Vec2::splat(sq_size));
+                    let tex = pieces.get(g.piece.color, g.piece.role);
+                    painter.image(tex.id(), cur_r, uv, Color32::WHITE);
+                }
+            }
+
+            // 4. draw engine and user arrows (with smooth draw/fade transition)
+            let arrow_t = if let Some(started) = state.arrow_started_at {
+                let elapsed = now.saturating_duration_since(started).as_secs_f32() * 1000.0;
+                if elapsed < ARROW_FADE_MS {
+                    anim_active = true;
+                    elapsed / ARROW_FADE_MS
+                } else {
+                    1.0
+                }
+            } else {
+                1.0
+            };
             for arr in props.arrows {
                 let fc = sq_to_screen(arr.from, rect, sq_size, props.orientation).center();
                 let tc = sq_to_screen(arr.to, rect, sq_size, props.orientation).center();
-                paint_arrow(&painter, fc, tc, sq_size, arr.color);
+                paint_arrow_animated(&painter, fc, tc, sq_size, arr.color, arrow_t);
             }
             for &(a, b) in &state.user_arrows {
                 let fc = sq_to_screen(a, rect, sq_size, props.orientation).center();
@@ -660,26 +1193,153 @@ pub fn render_board_stage(
                 );
             }
 
-            // 5. draw grade badge circle on destination square
-            if let Some((badge_sq, cls)) = props.grade_badge {
-                if !props.is_exploring {
-                    let sr = sq_to_screen(badge_sq, rect, sq_size, props.orientation);
-                    let meta = grade_meta(cls);
-                    let center = Pos2::new(sr.right() - sq_size * 0.14, sr.top() + sq_size * 0.14);
-                    let radius = (sq_size * 0.21).max(10.0);
-                    painter.circle(
-                        center,
-                        radius,
-                        meta.color,
-                        Stroke::new(1.5, Color32::from_rgb(0x0D, 0x11, 0x17)),
-                    );
-                    painter.text(
+            // 5. badges, checkmate burst, and expanding pill toasts (unclipped so pills can extend right)
+            let fg_painter = ui.painter();
+            let badge_radius = (sq_size * 0.21).max(10.0);
+
+            // 5a. checkmate radial burst + '#' badge on mated king
+            if let Some(m_sq) = mated_king_sq {
+                let sr = sq_to_screen(m_sq, rect, sq_size, props.orientation);
+                if let Some(started) = state.mate_started_at {
+                    let elapsed = now.saturating_duration_since(started).as_secs_f32() * 1000.0;
+                    if elapsed < MATE_BURST_MS {
+                        anim_active = true;
+                        let t = elapsed / MATE_BURST_MS;
+                        let k = cubic_ease_out(t);
+                        let burst_r = sq_size * (0.28 + 1.15 * k);
+                        let alpha = ((1.0 - t).powf(1.3) * 230.0).clamp(0.0, 255.0) as u8;
+                        let stroke_w = (sq_size * 0.11 * (1.0 - 0.65 * k)).max(1.5);
+                        painter.circle_stroke(
+                            sr.center(),
+                            burst_r,
+                            Stroke::new(stroke_w, Color32::from_rgba_unmultiplied(0xF4, 0x3F, 0x5E, alpha)),
+                        );
+                        painter.circle_filled(
+                            sr.center(),
+                            sq_size * (0.20 + 0.55 * k),
+                            Color32::from_rgba_unmultiplied(0xE2, 0x21, 0x1C, (alpha as f32 * 0.35) as u8),
+                        );
+                    }
+                }
+                let pop_t = state
+                    .mate_started_at
+                    .map(|s| {
+                        let e = now.saturating_duration_since(s).as_secs_f32() * 1000.0;
+                        if e < BADGE_POP_MS {
+                            anim_active = true;
+                            cubic_ease_out(e / BADGE_POP_MS)
+                        } else {
+                            1.0
+                        }
+                    })
+                    .unwrap_or(1.0);
+                let center = Pos2::new(sr.right() - sq_size * 0.14, sr.top() + sq_size * 0.14);
+                let r = (badge_radius * pop_t).max(1.0);
+                fg_painter.circle(
+                    center,
+                    r,
+                    Color32::from_rgb(0xF4, 0x3F, 0x5E),
+                    Stroke::new(1.5, Color32::from_rgb(0x0D, 0x11, 0x17)),
+                );
+                if r >= 5.0 {
+                    fg_painter.text(
                         center,
                         Align2::CENTER_CENTER,
-                        meta.glyph,
-                        FontId::proportional((radius * 1.05).max(9.0)),
-                        Color32::from_rgb(0x0D, 0x11, 0x17),
+                        "#",
+                        FontId::proportional((r * 1.15).max(9.0)),
+                        Color32::WHITE,
                     );
+                }
+            }
+
+            // 5b. expanding pill toast ("OUT OF BOOK" or "YOU WIN!")
+            let mut toast_sq: Option<Square> = None;
+            if let Some(toast) = state.pill_toast {
+                let delay_ms = if state.active_glides.is_empty() { 0.0 } else { PIECE_GLIDE_MS * 0.65 };
+                let raw_elapsed = now.saturating_duration_since(toast.started_at).as_secs_f32() * 1000.0;
+                let elapsed = (raw_elapsed - delay_ms).max(0.0);
+                let hold_ms = match toast.kind {
+                    PillToastKind::OutOfBook => OUT_OF_BOOK_HOLD_MS,
+                    PillToastKind::YouWin => YOU_WIN_HOLD_MS,
+                };
+                let (phase, expand) =
+                    pill_expand_state(elapsed, PILL_EXPAND_MS, hold_ms, PILL_COLLAPSE_MS);
+                let pop_scale = if raw_elapsed < delay_ms {
+                    anim_active = true;
+                    0.0
+                } else if elapsed < BADGE_POP_MS {
+                    anim_active = true;
+                    cubic_ease_out(elapsed / BADGE_POP_MS)
+                } else {
+                    1.0
+                };
+                if phase != PillPhase::Settled {
+                    anim_active = true;
+                }
+                if pop_scale > 0.01 {
+                    let sr = sq_to_screen(toast.square, rect, sq_size, props.orientation);
+                    let center = Pos2::new(sr.right() - sq_size * 0.14, sr.top() + sq_size * 0.14);
+                    paint_expanding_pill_toast(
+                        fg_painter,
+                        center,
+                        badge_radius,
+                        toast.kind,
+                        pop_scale,
+                        expand,
+                    );
+                }
+                toast_sq = Some(toast.square);
+            }
+
+            // 5c. regular move-quality badge circle (quick scale-in ~120ms when move lands)
+            if let Some((badge_sq, cls)) = props.grade_badge {
+                let covered_by_toast = toast_sq == Some(badge_sq);
+                let covered_by_mate = mated_king_sq == Some(badge_sq);
+                if !props.is_exploring && !covered_by_toast && !covered_by_mate {
+                    let delay_ms = if state.glide_started_at.is_some() {
+                        PIECE_GLIDE_MS * 0.72
+                    } else {
+                        0.0
+                    };
+                    let pop_scale = state
+                        .badge_started_at
+                        .map(|s| {
+                            let raw = now.saturating_duration_since(s).as_secs_f32() * 1000.0;
+                            if raw < delay_ms {
+                                anim_active = true;
+                                0.0
+                            } else {
+                                let e = raw - delay_ms;
+                                if e < BADGE_POP_MS {
+                                    anim_active = true;
+                                    cubic_ease_out(e / BADGE_POP_MS)
+                                } else {
+                                    1.0
+                                }
+                            }
+                        })
+                        .unwrap_or(1.0);
+                    if pop_scale > 0.01 {
+                        let sr = sq_to_screen(badge_sq, rect, sq_size, props.orientation);
+                        let meta = grade_meta(cls);
+                        let center = Pos2::new(sr.right() - sq_size * 0.14, sr.top() + sq_size * 0.14);
+                        let r = (badge_radius * pop_scale).max(1.0);
+                        fg_painter.circle(
+                            center,
+                            r,
+                            meta.color,
+                            Stroke::new(1.5, Color32::from_rgb(0x0D, 0x11, 0x17)),
+                        );
+                        if r >= 5.0 {
+                            fg_painter.text(
+                                center,
+                                Align2::CENTER_CENTER,
+                                meta.glyph,
+                                FontId::proportional((r * 1.05).max(9.0)),
+                                Color32::from_rgb(0x0D, 0x11, 0x17),
+                            );
+                        }
+                    }
                 }
             }
 
@@ -692,6 +1352,10 @@ pub fn render_board_stage(
                         .layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique(props.id_salt)))
                         .image(tex.id(), drag_rect, uv, Color32::WHITE);
                 }
+            }
+
+            if anim_active {
+                ui.ctx().request_repaint();
             }
 
             painter.rect_stroke(
@@ -905,6 +1569,10 @@ pub fn amber_arrow_color() -> Color32 {
     Color32::from_rgba_unmultiplied(0xF5, 0x9E, 0x0B, 195)
 }
 
+pub fn purple_arrow_color() -> Color32 {
+    Color32::from_rgba_unmultiplied(0xA8, 0x55, 0xF7, 200)
+}
+
 pub fn square_highlight_color(style: &str) -> Color32 {
     match style {
         "hint" => Color32::from_rgba_unmultiplied(GREEN.r(), GREEN.g(), GREEN.b(), 105),
@@ -940,5 +1608,105 @@ mod tests {
         assert_eq!(consume_wheel_delta(&mut acc, -18.0), 0);
         assert_eq!(consume_wheel_delta(&mut acc, 12.0), 0);
         assert_eq!(consume_wheel_delta(&mut acc, 14.0), -1);
+    }
+
+    #[test]
+    fn cubic_ease_out_bounds_and_lerp_interpolation() {
+        assert_eq!(cubic_ease_out(-0.5), 0.0);
+        assert_eq!(cubic_ease_out(0.0), 0.0);
+        assert!((cubic_ease_out(0.5) - 0.875).abs() < 1e-5);
+        assert_eq!(cubic_ease_out(1.0), 1.0);
+        assert_eq!(cubic_ease_out(2.0), 1.0);
+
+        let a = Pos2::new(10.0, 20.0);
+        let b = Pos2::new(110.0, 220.0);
+        assert_eq!(lerp_pos_eased(a, b, 0.0), a);
+        assert_eq!(lerp_pos_eased(a, b, 1.0), b);
+        let mid = lerp_pos_eased(a, b, 0.5);
+        assert!((mid.x - 97.5).abs() < 1e-4);
+        assert!((mid.y - 195.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn castling_produces_simultaneous_king_and_rook_glides() {
+        let before =
+            parse_fen("r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4")
+                .unwrap();
+        let after =
+            parse_fen("r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQ1RK1 b kq - 5 4")
+                .unwrap();
+
+        let (glides, cap) = compute_move_glides(&before, &after, Some((Square::E1, Square::G1)));
+        assert!(cap.is_none());
+        assert_eq!(glides.len(), 2);
+        assert!(glides
+            .iter()
+            .any(|g| g.from == Square::E1 && g.to == Square::G1 && g.piece.role == Role::King));
+        assert!(glides
+            .iter()
+            .any(|g| g.from == Square::H1 && g.to == Square::F1 && g.piece.role == Role::Rook));
+
+        // stepping backward un-castles both pieces cleanly as well
+        let (rev_glides, rev_cap) = compute_move_glides(&after, &before, None);
+        assert!(rev_cap.is_none());
+        assert_eq!(rev_glides.len(), 2);
+    }
+
+    #[test]
+    fn capture_keeps_victim_underneath_until_landing() {
+        let before =
+            parse_fen("rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2").unwrap();
+        let after =
+            parse_fen("rnbqkbnr/ppp1pppp/8/3P4/8/8/PPPP1PPP/RNBQKBNR b KQkq - 0 2").unwrap();
+
+        let (glides, cap) = compute_move_glides(&before, &after, Some((Square::E4, Square::D5)));
+        assert_eq!(glides.len(), 1);
+        assert_eq!(glides[0].from, Square::E4);
+        assert_eq!(glides[0].to, Square::D5);
+        assert_eq!(
+            cap,
+            Some((
+                Square::D5,
+                Piece {
+                    color: Color::Black,
+                    role: Role::Pawn,
+                }
+            ))
+        );
+    }
+
+    #[test]
+    fn pill_expand_hold_collapse_and_settled_phases() {
+        let (p0, v0) = pill_expand_state(0.0, PILL_EXPAND_MS, OUT_OF_BOOK_HOLD_MS, PILL_COLLAPSE_MS);
+        assert_eq!(p0, PillPhase::Expanding);
+        assert_eq!(v0, 0.0);
+
+        let (p1, v1) =
+            pill_expand_state(PILL_EXPAND_MS * 0.5, PILL_EXPAND_MS, OUT_OF_BOOK_HOLD_MS, PILL_COLLAPSE_MS);
+        assert_eq!(p1, PillPhase::Expanding);
+        assert!(v1 > 0.5 && v1 < 1.0);
+
+        let (p2, v2) =
+            pill_expand_state(PILL_EXPAND_MS + 500.0, PILL_EXPAND_MS, OUT_OF_BOOK_HOLD_MS, PILL_COLLAPSE_MS);
+        assert_eq!(p2, PillPhase::Holding);
+        assert_eq!(v2, 1.0);
+
+        let (p3, v3) = pill_expand_state(
+            PILL_EXPAND_MS + OUT_OF_BOOK_HOLD_MS + PILL_COLLAPSE_MS * 0.5,
+            PILL_EXPAND_MS,
+            OUT_OF_BOOK_HOLD_MS,
+            PILL_COLLAPSE_MS,
+        );
+        assert_eq!(p3, PillPhase::Collapsing);
+        assert!(v3 > 0.0 && v3 < 0.5);
+
+        let (p4, v4) = pill_expand_state(
+            PILL_EXPAND_MS + OUT_OF_BOOK_HOLD_MS + PILL_COLLAPSE_MS + 10.0,
+            PILL_EXPAND_MS,
+            OUT_OF_BOOK_HOLD_MS,
+            PILL_COLLAPSE_MS,
+        );
+        assert_eq!(p4, PillPhase::Settled);
+        assert_eq!(v4, 0.0);
     }
 }
